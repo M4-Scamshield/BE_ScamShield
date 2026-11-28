@@ -25,22 +25,21 @@ public class ExecutorRunner implements SmartLifecycle {
     private final JobRepository jobs;
     private final AgentClient agent;
     private final ResultApplier applier;
+    private final AnalysisProgressPublisher progress;
     private final int workers;
     private final long pollMs;
-    private final int contextSize;
     private final List<Thread> threads = new ArrayList<>();
     private volatile boolean running;
 
-    public ExecutorRunner(JobRepository jobs, AgentClient agent, ResultApplier applier,
+    public ExecutorRunner(JobRepository jobs, AgentClient agent, ResultApplier applier, AnalysisProgressPublisher progress,
                           @Value("${scamshield.executor.workers}") int workers,
-                          @Value("${scamshield.executor.poll-interval-ms}") long pollMs,
-                          @Value("${scamshield.agent.context-size}") int contextSize) {
+                          @Value("${scamshield.executor.poll-interval-ms}") long pollMs) {
         this.jobs = jobs;
         this.agent = agent;
         this.applier = applier;
+        this.progress = progress;
         this.workers = workers;
         this.pollMs = pollMs;
-        this.contextSize = contextSize;
     }
 
     @Override
@@ -72,11 +71,22 @@ public class ExecutorRunner implements SmartLifecycle {
         }
     }
 
-    private void run(Lease l) {
+    void run(Lease l) {
         try {
-            AnalysisRequest req = jobs.snapshot(l, contextSize);
+            AnalysisRequest req = jobs.snapshot(l);
             Instant started = Instant.now();
-            AnalysisResponse res = agent.analyze(req);
+            AnalysisResponse res;
+            try {
+                res = agent.analyze(req, event -> {
+                    try { progress.publish(l, event); }
+                    catch (Exception e) { log.warn("Progress delivery failed job={}", l.jobId(), e); }
+                });
+                if (res == null) throw new IllegalStateException("Empty agent response");
+            } catch (Exception e) {
+                log.warn("Agent request failed job={} attempt={}", l.jobId(), l.attempt(), e);
+                // Never re-run the entire request after the agent's own four attempts.
+                res = AnalysisResponse.failed(req);
+            }
             applier.apply(l, req, res, started, Instant.now());
         } catch (Exception e) {
             log.warn("작업 실패 job={} attempt={}", l.jobId(), l.attempt(), e);

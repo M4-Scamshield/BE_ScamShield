@@ -1,0 +1,28 @@
+{
+  "status": null,
+  "score": null,
+  "action": null,
+  "message": null,
+  "reason": null,
+  "evidenceSeqs": [],
+  "findings": [],
+  "analysis_status": "failed",
+  "failures": [
+    {
+      "stage": "jev",
+      "code": "TIMEOUT",
+      "state": null,
+      "attempts": 4,
+      "seqs": [
+        1
+      ]
+    }
+  ],
+  "context_seqs": [],
+  "newState": {
+    "transcript": [
+      "[p2] new"
+    ],
+    "agent": {}
+  }
+}

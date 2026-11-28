@@ -89,7 +89,7 @@ class CrashRecoveryTest extends PipelineTestSupport {
         assertEquals(1, count("select count(*) from outbox where sent_at is null and event_type = 'alert'"),
                 "경고와 outbox 가 같은 트랜잭션이라 '결과는 있는데 알릴 방법이 없는' 상태가 안 생긴다");
 
-        assertEquals(2, relayOnce(), "전사 1 + 경고 1");
+        assertEquals(3, relayOnce(), "전사 1 + 경고 1 + 분석결과 1");
         assertEquals(0, count("select count(*) from outbox where sent_at is null"));
         assertConverged();
     }

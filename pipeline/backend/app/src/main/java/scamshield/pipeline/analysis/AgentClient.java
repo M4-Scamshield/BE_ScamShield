@@ -6,4 +6,9 @@ package scamshield.pipeline.analysis;
  */
 public interface AgentClient {
     AnalysisResponse analyze(AnalysisRequest request) throws Exception;
+
+    default AnalysisResponse analyze(AnalysisRequest request, java.util.function.Consumer<tools.jackson.databind.JsonNode> onProgress)
+            throws Exception {
+        return analyze(request);
+    }
 }

@@ -36,7 +36,7 @@ class AgentStateTest extends PipelineTestSupport {
         accept(CALL, 2, "네");
         Lease l = lease();
         assertEquals(1, l.baseStateVersion());
-        assertEquals(1, jobs.snapshot(l, 6).state().get("lastSeq").asLong(), "앞 작업이 남긴 상태를 그대로 넘긴다");
+        assertEquals(1, jobs.snapshot(l).state().get("lastSeq").asLong(), "앞 작업이 남긴 상태를 그대로 넘긴다");
     }
 
     @Test
@@ -59,18 +59,18 @@ class AgentStateTest extends PipelineTestSupport {
         accept(CALL, 2, "검찰입니다 계좌가 연루됐습니다");  // 전사(4) → WARN 경고(5)
         runOne();
 
-        assertEquals(java.util.List.of(1L, 2L, 3L, 4L, 5L),
+        assertEquals(java.util.List.of(1L, 2L, 3L, 4L, 5L, 6L, 7L),
                 db.queryForList("select event_seq from outbox where call_id = ? order by event_seq", Long.class, CALL));
-        assertEquals(java.util.List.of("utterance", "alert", "action", "utterance", "alert"),
+        assertEquals(java.util.List.of("utterance", "alert", "action", "analysis_result", "utterance", "alert", "analysis_result"),
                 db.queryForList("select event_type from outbox where call_id = ? order by event_seq", String.class, CALL));
-        assertEquals(5, count("select last_event_seq from call_state where call_id = ?", CALL));
+        assertEquals(7, count("select last_event_seq from call_state where call_id = ?", CALL));
         assertEquals(2, count("select alert_level from call_state where call_id = ?", CALL));
 
         accept(CALL, 3, "네");
         runOne();
         assertEquals(2, count("select alert_level from call_state where call_id = ?", CALL), "경고 단계는 내려가지 않는다");
         assertEquals(3, count("select count(*) from outbox where event_type in ('alert','action')"), "새 경고·행동은 없다");
-        assertEquals(6, count("select count(*) from outbox"), "전사(3) + 경고·행동(3)");
+        assertEquals(9, count("select count(*) from outbox"), "전사(3) + 경고·행동(3) + 분석결과(3)");
     }
 
     @Test
@@ -88,7 +88,7 @@ class AgentStateTest extends PipelineTestSupport {
         apply(lease(), warn(50, "송금 요구 안내"));     // 최고점과 같음 → 없음
 
         assertEquals(java.util.List.of("alert", "warning"),
-                db.queryForList("select event_type from outbox where call_id = ? and event_type <> 'utterance' order by event_seq",
+                db.queryForList("select event_type from outbox where call_id = ? and event_type in ('alert','warning') order by event_seq",
                         String.class, CALL));
         var payload = json.readTree(db.queryForObject(
                 "select cast(payload as char) from outbox where event_type = 'warning'", String.class));
@@ -124,7 +124,7 @@ class AgentStateTest extends PipelineTestSupport {
         apply(lease(), warn(100, "링크 안내", finding("F3"), finding("F1")));  // 이미 알린 수법 → 없음
 
         assertEquals(java.util.List.of("alert", "warning"),
-                db.queryForList("select event_type from outbox where call_id = ? and event_type <> 'utterance' order by event_seq",
+                db.queryForList("select event_type from outbox where call_id = ? and event_type in ('alert','warning') order by event_seq",
                         String.class, CALL));
         var findings = json.readTree(db.queryForObject(
                 "select cast(payload as char) from outbox where event_type = 'warning'", String.class)).get("findings");
