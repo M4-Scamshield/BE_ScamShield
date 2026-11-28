@@ -7,7 +7,7 @@ import java.util.List;
  * AI 에 보내는 요청 (계약 ②, 명세 2.2). 필드 이름은 AI 담당과 합의 전 초안(AI5).
  *
  * @param turns     이번 구간 [coveredFrom, coveredTo] 의 발화·입력
- * @param context   그 앞 N개 (문맥, scamshield.agent.context-size)
+ * @param context   이번 구간 앞의 전체 대화. seq는 원래 발화·입력 번호를 유지한다
  * @param state     Agent 상태 원본. 서버는 해석하지 않고 그대로 돌려준다
  */
 public record AnalysisRequest(

@@ -32,6 +32,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
         "scamshield.roles=none",
+        "scamshield.executor.max-attempts=3", // exercise configurable crash recovery separately from agent retries
         "spring.kafka.admin.auto-create=false",
 })
 abstract class PipelineTestSupport {
@@ -94,11 +95,11 @@ abstract class PipelineTestSupport {
     }
 
     AnalysisResponse analyze(Lease l) throws Exception {
-        return agent.analyze(jobs.snapshot(l, 6));
+        return agent.analyze(jobs.snapshot(l));
     }
 
     void apply(Lease l, AnalysisResponse res) {
-        AnalysisRequest req = jobs.snapshot(l, 6);
+        AnalysisRequest req = jobs.snapshot(l);
         applier.apply(l, req, res, Instant.now(), Instant.now());
     }
 

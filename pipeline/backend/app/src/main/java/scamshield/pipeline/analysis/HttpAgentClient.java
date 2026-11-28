@@ -1,41 +1,93 @@
 package scamshield.pipeline.analysis;
 
+import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.MediaType;
-import org.springframework.http.client.BufferingClientHttpRequestFactory;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-/** 진짜 AI: POST {url} 에 AnalysisRequest JSON, 응답 AnalysisResponse JSON. 외부 API 여도 같은 모양(AI2). */
+/** One HTTP request; progress is consumed while the agent runs. Retries belong to the agent. */
 @Component
 @ConditionalOnProperty(name = "scamshield.agent.mode", havingValue = "http")
 public class HttpAgentClient implements AgentClient {
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    private final ObjectMapper json;
+    private final URI url;
+    private final long timeoutMs;
 
-    private final RestClient rest;
-
-    public HttpAgentClient(RestClient.Builder builder,
+    public HttpAgentClient(ObjectMapper json,
                            @Value("${scamshield.agent.url}") String url,
                            @Value("${scamshield.agent.timeout-ms}") long timeoutMs,
                            @Value("${scamshield.executor.lease-seconds}") int leaseSeconds) {
-        // 임대가 응답 대기보다 먼저 끝나면 같은 구간을 다른 실행기가 또 맡는다 → 설정 실수를 시작할 때 막는다
-        if (leaseSeconds * 1000L <= timeoutMs) {
-            throw new IllegalStateException("scamshield.executor.lease-seconds(" + leaseSeconds
-                    + "s) 는 scamshield.agent.timeout-ms(" + timeoutMs + "ms) 보다 길어야 한다");
-        }
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build());
-        f.setReadTimeout(Duration.ofMillis(timeoutMs));
-        // 버퍼링 = Content-Length 를 붙여 보낸다. JDK 클라이언트 기본은 chunked 라 일부 서버(파이썬 http.server)가 본문을 못 읽는다
-        this.rest = builder.baseUrl(url).requestFactory(new BufferingClientHttpRequestFactory(f)).build();
+        if (timeoutMs <= 0 || leaseSeconds * 1000L <= timeoutMs)
+            throw new IllegalStateException("executor lease must exceed the full agent request timeout");
+        this.json = json;
+        this.url = URI.create(url);
+        this.timeoutMs = timeoutMs;
     }
 
     @Override
-    public AnalysisResponse analyze(AnalysisRequest request) {
-        return rest.post().contentType(MediaType.APPLICATION_JSON).body(request)
-                .retrieve().body(AnalysisResponse.class);
+    public AnalysisResponse analyze(AnalysisRequest request) throws Exception {
+        return analyze(request, event -> {});
+    }
+
+    @Override
+    public AnalysisResponse analyze(AnalysisRequest request, Consumer<JsonNode> onProgress) throws Exception {
+        HttpRequest httpRequest = HttpRequest.newBuilder(url).timeout(Duration.ofMillis(timeoutMs))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/x-ndjson, application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(request))).build();
+        java.util.concurrent.CompletableFuture<HttpResponse<AnalysisResponse>> pending = http.sendAsync(httpRequest, info -> {
+            if (info.statusCode() != 200) {
+                return HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.discarding(), ignored -> {
+                    throw new IllegalStateException("Agent HTTP " + info.statusCode());
+                });
+            }
+            if (info.headers().firstValue("Content-Type").orElse("").contains("application/x-ndjson")) {
+                return HttpResponse.BodySubscribers.fromLineSubscriber(new Frames(onProgress), Frames::result,
+                        StandardCharsets.UTF_8, "\n");
+            }
+            return HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8),
+                    body -> json.readValue(body, AnalysisResponse.class));
+        });
+        try {
+            // Covers headers AND the full streaming body, even when progress keeps arriving.
+            return pending.get(timeoutMs, TimeUnit.MILLISECONDS).body();
+        } finally {
+            if (!pending.isDone()) pending.cancel(true);
+        }
+    }
+
+    private final class Frames implements Flow.Subscriber<String> {
+        private final Consumer<JsonNode> onProgress;
+        private AnalysisResponse response;
+        private Frames(Consumer<JsonNode> onProgress) { this.onProgress = onProgress; }
+        @Override public void onSubscribe(Flow.Subscription subscription) { subscription.request(Long.MAX_VALUE); }
+        @Override public void onNext(String line) {
+            if (line.isBlank()) return;
+            JsonNode frame = json.readTree(line);
+            if (response != null) throw new IllegalStateException("Frame after agent result");
+            switch (frame.path("type").asString()) {
+                case "progress" -> onProgress.accept(frame.path("data"));
+                case "result" -> response = json.treeToValue(frame.path("data"), AnalysisResponse.class);
+                case "error" -> throw new IllegalStateException("Agent stream failed");
+                default -> throw new IllegalStateException("Unknown agent frame");
+            }
+        }
+        @Override public void onError(Throwable error) { }
+        @Override public void onComplete() { }
+        private AnalysisResponse result() {
+            if (response == null) throw new IllegalStateException("Agent stream ended without a result");
+            return response;
+        }
     }
 }

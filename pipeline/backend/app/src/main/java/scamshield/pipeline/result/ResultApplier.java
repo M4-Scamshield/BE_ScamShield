@@ -25,7 +25,7 @@ import scamshield.pipeline.analysis.Lease;
  *
  *  1) 토큰 확인: 이 시도가 아직 임대 주인인가 (회수된 늦은 시도는 버린다)
  *  2) 현재 점수: 이 결과가 덮은 끝(to)이 지금 점수의 끝보다 뒤일 때만 바꾼다 (더 넓게 본 쪽이 이긴다)
- *  3) 구간 기록 → analyzedTo = 빈틈없이 이어진 끝
+ *  3) 성공 seq만 구간 기록, 실패 seq는 제외 → analyzedTo = 빈틈없이 성공한 끝
  *  4) 경고: 이력 기준. 늦게 와도 올린다 (한 번 위험은 위험). 단계는 내려가지 않는다
  *     이미 WARN 인데 WARN 결과의 점수가 지금까지 최고점보다 높거나, 직전에 알린 경고에 없던 수법이 잡히면
  *     warning 으로 다시 알린다 (점수가 100 에 닿았거나 '주의' 몫이 줄어 점수가 안 올라도 새 수법은 알린다.
@@ -63,7 +63,10 @@ public class ResultApplier {
         int alertLevel = ((Number) cs.get("alert_level")).intValue();
         long eventSeq = ((Number) cs.get("last_event_seq")).longValue();
 
-        boolean adoptCurrent = l.coveredTo() > currentCoveredTo;
+        boolean hasScore = res.score() != null && (res.completed() || AnalysisResponse.WARN.equals(res.action()));
+        Number currentScore = (Number) cs.get("current_score");
+        boolean adoptCurrent = hasScore && l.coveredTo() > currentCoveredTo
+                && (res.completed() || currentScore == null || res.score() > currentScore.intValue());
         boolean stateApplied = res.newState() == null || db.update("""
                 update agent_state set state = cast(? as json), state_version = state_version + 1, updated_at = now(6)
                 where call_id = ? and state_version = ?""",
@@ -72,27 +75,36 @@ public class ResultApplier {
         List<Long> evidence = res.evidenceSeqs() == null ? List.of() : res.evidenceSeqs();
         db.update("""
                 insert into analysis_result(job_id, attempt, attempt_token, covered_from_seq, covered_to_seq, score,
-                    action, message, reason, evidence_seqs, adopted_current, state_applied, agent_started_at, agent_finished_at)
-                values (?,?,?,?,?,?,?,?,?,cast(? as json),?,?,?,?)""",
+                    action, message, reason, evidence_seqs, adopted_current, state_applied, agent_started_at, agent_finished_at,
+                    status, analysis_status, failures, context_seqs, findings)
+                values (?,?,?,?,?,?,?,?,?,cast(? as json),?,?,?,?,?,?,cast(? as json),cast(? as json),cast(? as json))""",
                 l.jobId(), l.attempt(), l.token(), l.coveredFrom(), l.coveredTo(), res.score(), res.action(),
                 res.message(), res.reason(), write(evidence), adoptCurrent, stateApplied,
-                Timestamp.from(agentStarted), Timestamp.from(agentFinished));
+                Timestamp.from(agentStarted), Timestamp.from(agentFinished), res.status(), res.analysisStatus(),
+                write(res.failures()), write(res.contextSeqs()), write(res.findings()));
         // last_insert_id() 는 연결 단위라 같은 트랜잭션(같은 연결) 안에서 안전하다
         Long resultId = db.queryForObject("select last_insert_id()", Long.class);
 
-        db.update("insert into analyzed_segment values (?,?,?,?) on duplicate key update result_id = result_id",
-                l.callId(), l.coveredFrom(), l.coveredTo(), resultId);
+        Set<Long> failedSeqs = res.failures().stream().flatMap(f -> f.seqs().stream()).collect(Collectors.toSet());
+        boolean unknownFailure = !res.completed() && (res.failures().isEmpty()
+                || res.failures().stream().anyMatch(f -> f.seqs().isEmpty()));
+        List<Long> successfulSeqs = req.turns().stream().map(AnalysisRequest.Turn::seq)
+                .filter(seq -> !unknownFailure && !failedSeqs.contains(seq)).sorted().toList();
+        if (unknownFailure) req.turns().forEach(t -> failedSeqs.add(t.seq()));
+        recordCoverage(l.callId(), resultId, successfulSeqs, failedSeqs);
         long analyzedTo = Coverage.analyzedTo(db, l.callId());
 
-        int level = Math.max(levelOf(res.score()), AnalysisResponse.WARN.equals(res.action()) ? 2 : 0);
+        int level = hasScore ? Math.max(levelOf(res.score()), AnalysisResponse.WARN.equals(res.action()) ? 2 : 0) : 0;
         db.update("""
                 update call_state set analyzed_to = ?, historical_peak = ?,
                     current_score = case when ? then ? else current_score end,
+                    risk_status = case when ? then ? else risk_status end,
                     current_covered_to = case when ? then ? else current_covered_to end,
                     accepted_analysis_revision = case when ? then ? else accepted_analysis_revision end
                 where call_id = ?""",
-                analyzedTo, Math.max(peak, res.score()),
-                adoptCurrent, res.score(), adoptCurrent, l.coveredTo(), adoptCurrent, l.coveredTo(), l.callId());
+                analyzedTo, hasScore ? Math.max(peak, res.score()) : peak,
+                adoptCurrent, res.score(), adoptCurrent, res.status(),
+                adoptCurrent, l.coveredTo(), adoptCurrent, l.coveredTo(), l.callId());
 
         if (level > alertLevel) {
             eventSeq++;
@@ -103,19 +115,19 @@ public class ResultApplier {
             outbox(l.callId(), eventSeq, "alert", payload(
                     "eventSeq", eventSeq, "level", level == 2 ? "WARN" : "SUSPECT", "score", res.score(),
                     "message", res.message(), "reason", res.reason(), "evidenceSeqs", evidence,
-                    "findings", res.findings(), "coveredTo", l.coveredTo()));
+                    "findings", res.findings(), "context_seqs", res.contextSeqs(), "coveredTo", l.coveredTo()));
             db.update("update call_state set alert_level = ? where call_id = ?", level, l.callId());
-        } else if (alertLevel == 2 && AnalysisResponse.WARN.equals(res.action())
+        } else if (hasScore && alertLevel == 2 && AnalysisResponse.WARN.equals(res.action())
                 && (res.score() > peak || hasNewFinding(l.callId(), res))) {
             eventSeq++;
             outbox(l.callId(), eventSeq, "warning", payload(
                     "eventSeq", eventSeq, "level", "WARN", "score", res.score(),
                     "message", res.message(), "reason", res.reason(), "evidenceSeqs", evidence,
-                    "findings", res.findings(), "coveredTo", l.coveredTo()));
+                    "findings", res.findings(), "context_seqs", res.contextSeqs(), "coveredTo", l.coveredTo()));
         }
 
         boolean visible = AnalysisResponse.ACQUIRE.equals(res.action()) || AnalysisResponse.VERIFY.equals(res.action());
-        if (visible && stateApplied && !sameAsLastAction(l.callId(), res)) {
+        if (visible && res.completed() && stateApplied && !sameAsLastAction(l.callId(), res)) {
             eventSeq++;
             db.update("insert into agent_action(call_id, event_seq, result_id, action, message) values (?,?,?,?,?)",
                     l.callId(), eventSeq, resultId, res.action(), res.message());
@@ -123,10 +135,55 @@ public class ResultApplier {
                     "eventSeq", eventSeq, "action", res.action(), "message", res.message(), "coveredTo", l.coveredTo()));
         }
 
+        eventSeq++;
+        outbox(l.callId(), eventSeq, "analysis_result", payload(
+                "eventSeq", eventSeq, "callId", l.callId(), "jobId", l.jobId(), "attempt", l.attempt(),
+                "stateVersion", req.stateVersion(), "coveredFrom", l.coveredFrom(), "coveredTo", l.coveredTo(),
+                "analysis_status", res.analysisStatus(), "status", res.status(), "score", res.score(),
+                "action", res.action(), "message", res.message(), "reason", res.reason(),
+                "failures", res.failures(), "context_seqs", res.contextSeqs(), "evidenceSeqs", evidence,
+                "findings", res.findings(), "successfulSeqs", successfulSeqs,
+                "failedSeqs", failedSeqs.stream().sorted().toList(), "analyzedTo", analyzedTo,
+                "adoptedCurrent", adoptCurrent, "stateApplied", stateApplied));
         db.update("update call_state set last_event_seq = ? where call_id = ?", eventSeq, l.callId());
         db.update("""
-                update analysis_job set state = 'DONE', done_at = now(6), lease_until = null
-                where job_id = ?""", l.jobId());
+                update analysis_job set state = ?, done_at = now(6), lease_until = null
+                where job_id = ?""", res.completed() ? "DONE" : "FAILED", l.jobId());
+    }
+
+    /** Revoke failed seqs even if an earlier deferred judgment had marked them covered. */
+    private void recordCoverage(String callId, long resultId, List<Long> successful, Set<Long> failed) {
+        if (!failed.isEmpty()) {
+            var segments = db.query("select from_seq, to_seq, result_id from analyzed_segment where call_id = ?",
+                    (rs, i) -> new long[]{rs.getLong(1), rs.getLong(2), rs.getLong(3)}, callId);
+            for (long[] segment : segments) {
+                List<Long> holes = failed.stream().filter(s -> s >= segment[0] && s <= segment[1]).sorted().toList();
+                if (holes.isEmpty()) continue;
+                db.update("delete from analyzed_segment where call_id = ? and from_seq = ? and to_seq = ?",
+                        callId, segment[0], segment[1]);
+                long start = segment[0];
+                for (long hole : holes) {
+                    if (start < hole) segment(callId, start, hole - 1, segment[2]);
+                    start = hole + 1;
+                }
+                if (start <= segment[1]) segment(callId, start, segment[1], segment[2]);
+            }
+        }
+        long start = -1, end = -1;
+        for (long seq : successful) {
+            if (start != -1 && seq != end + 1) {
+                segment(callId, start, end, resultId);
+                start = -1;
+            }
+            if (start == -1) start = seq;
+            end = seq;
+        }
+        if (start != -1) segment(callId, start, end, resultId);
+    }
+
+    private void segment(String callId, long from, long to, long resultId) {
+        db.update("insert into analyzed_segment values (?,?,?,?) on duplicate key update result_id = result_id",
+                callId, from, to, resultId);
     }
 
     /** 직전에 알린 경고(alert·warning)의 수법 목록에 없는 수법이 이번 결과에 있는가. */

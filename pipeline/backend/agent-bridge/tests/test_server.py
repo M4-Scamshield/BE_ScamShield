@@ -29,11 +29,14 @@ def load(name):
 class Outcome:
     """AnalysisOutcome 중 다리가 읽는 필드만."""
     status: str = "정상"
-    score: int = 0
+    score: int | None = 0
     message: str | None = None
     reason: str | None = None
     evidence_seqs: list[int] = field(default_factory=list)
     state: dict = field(default_factory=dict)
+    analysis_status: str = "completed"
+    failures: list = field(default_factory=list)
+    context_seqs: list[int] = field(default_factory=list)
 
 
 def count(history, new_lines, state):
@@ -48,9 +51,9 @@ class FakePipeline:
         self.judge = judge
         self.calls = []
 
-    def analyze(self, history, new_lines, state, now):
-        self.calls.append({"history": list(history), "new": [(n.seq, n.text) for n in new_lines],
-                           "state": state, "now": now})
+    def analyze(self, history, new_lines, state, now, *, on_progress=None):
+        self.calls.append({"history": [n.text for n in history], "history_seqs": [n.seq for n in history], "new": [(n.seq, n.text) for n in new_lines],
+                           "state": state, "now": now, "on_progress": on_progress})
         return self.judge(history, new_lines, state)
 
 
@@ -63,7 +66,8 @@ def request(turns, transcript=None, agent=None):
     if transcript is not None:
         state = {"transcript": transcript} | ({"agent": agent} if agent is not None else {})
     return {"callId": "c1", "jobId": 7, "attempt": 1, "coveredFrom": turns[0]["seq"], "coveredTo": turns[-1]["seq"],
-            "context": [], "turns": turns, "state": state, "stateVersion": 0}
+            "context": [speech(i, line.split("] ", 1)[0][1:], line.split("] ", 1)[1])
+                        for i, line in enumerate(transcript or [], 1)], "turns": turns, "state": state, "stateVersion": 0}
 
 
 def speech(seq, track, text):
@@ -142,11 +146,11 @@ def test_findings_list_each_risky_tactic_in_detection_order():
         request([speech(9, "p2", "보내세요")]))[1]
     assert body["findings"] == [
         {"code": "F3", "name": "통화 밖 이동", "points": 40, "reason": "메신저로 이동", "message": "링크 누르지 마세요",
-         "evidenceSeqs": [3]},
+         "evidenceSeqs": [3], "context_seqs": []},
         {"code": "F6", "name": "권위·절차 연출", "points": 10, "reason": "기관 사칭", "message": None,
-         "evidenceSeqs": [2]},
+         "evidenceSeqs": [2], "context_seqs": []},
         {"code": "F1", "name": "자산 넘기기", "points": 40, "reason": "송금 요구", "message": "보내지 마세요",
-         "evidenceSeqs": [7, 9]},
+         "evidenceSeqs": [7, 9], "context_seqs": []},
     ]
 
 
@@ -220,3 +224,112 @@ def test_real_offline_agent_state_round_trips_through_json():
     assert "F1" in [f["code"] for f in second["findings"]]
     assert all(f["reason"] and f["evidenceSeqs"] for f in second["findings"])
     json.dumps(second)
+
+
+def test_db_history_with_original_seqs_wins_over_stale_state_transcript():
+    pipe = FakePipeline()
+    req = request([speech(15, "p2", "new")], transcript=["[p1] stale"], agent={"n": 7})
+    req["context"] = [speech(2, "p1", "first"), typed(8, "TEXT", "context"), speech(14, "p2", "last")]
+    code, body = server.Bridge(pipe).analyze(req)
+    assert code == 200
+    assert pipe.calls[0]["history_seqs"] == [2, 8, 14]
+    assert pipe.calls[0]["history"] == ["[p1] first", "[사용자 입력 TEXT] context", "[p2] last"]
+    assert pipe.calls[0]["state"] == {"n": 7}
+    assert "stale" not in str(body["newState"])
+
+
+@pytest.mark.parametrize("filename", ["response_failed.json", "response_partial_failure.json"])
+def test_failure_contract_preserves_nullable_score_risk_and_context(filename):
+    want = load(filename)
+    out = Outcome(status=want["status"], score=want["score"], message=want["message"], reason=want["reason"],
+                  evidence_seqs=want["evidenceSeqs"], state=want["newState"]["agent"],
+                  analysis_status="failed", failures=want["failures"], context_seqs=want["context_seqs"])
+    assert server.Bridge(fixed(out)).analyze(request([speech(1, "p2", "new")])) == (200, want)
+
+
+def test_agent_owns_four_attempts_and_progress_is_forwarded_without_request_retry():
+    from scamshield.graph import CallPipeline
+    from scamshield.agents.call_agent import OfflineAnalyst
+
+    class Down:
+        calls = 0
+        def detect_states(self, *_):
+            self.calls += 1
+            raise JevDown()
+
+    detector, events = Down(), []
+    pipe = CallPipeline(detector, OfflineAnalyst(), retry_wait=lambda _: None)
+    code, body = server.Bridge(pipe).analyze(request([speech(7, "p2", "new")]), on_progress=events.append)
+    assert code == 200 and body["analysis_status"] == "failed"
+    assert body["score"] is None and body["status"] is None and body["action"] is None
+    assert detector.calls == 4
+    assert body["failures"] == [{"stage": "jev", "code": "CALL_FAILED", "state": None, "attempts": 4, "seqs": [7]}]
+    assert [e.attempt for e in events if e.stage == "jev"] == [1, 2, 3, 4]
+    assert events[-1].status == "failed" and events[-1].seqs == [7]
+
+
+def test_failed_history_is_not_resent_as_new_lines_with_latest_agent_memory():
+    from scamshield.graph import CallPipeline
+    from scamshield.agents.call_agent import OfflineAnalyst, OfflineDetector
+
+    class RecoveringDetector:
+        fail = True
+        windows = []
+        def detect_states(self, lines, n_new):
+            self.windows.append((list(lines), n_new))
+            if self.fail:
+                raise JevDown()
+            return OfflineDetector().detect_states(lines, n_new)
+
+    detector = RecoveringDetector()
+    bridge = server.Bridge(CallPipeline(detector, OfflineAnalyst(), retry_wait=lambda _: None))
+    first = request([speech(1, "p1", "hello")])
+    code, failed = bridge.analyze(first)
+    assert code == 200 and failed["analysis_status"] == "failed"
+    state = json.loads(json.dumps(failed["newState"]))
+    detector.fail = False
+    # BE starts from the coverage hole, while state already includes seq 1.
+    second = request([speech(1, "p1", "hello"), speech(2, "p2", "new")])
+    second["state"] = state
+    code, result = bridge.analyze(second)
+    assert code == 200
+    assert detector.windows[-1][1] == 1
+    assert result["newState"]["transcript"] == ["[p1] hello", "[p2] new"]
+    assert [r["seq"] for r in result["newState"]["agent"]["line_refs"]] == [1, 2]
+    # A later successful request does not pretend the original Jev failure was resolved.
+    assert result["analysis_status"] == "failed" and result["failures"][0]["seqs"] == [1]
+
+
+def test_http_progress_is_flushed_before_analysis_finishes():
+    from http.client import HTTPConnection
+    from threading import Event, Thread
+    from scamshield.state import AnalysisProgress
+
+    release = Event()
+
+    class SlowPipeline:
+        def analyze(self, history, new_lines, state, now, *, on_progress=None):
+            on_progress(AnalysisProgress(status="analyzing", stage="jev", attempt=1, seqs=[1]))
+            assert release.wait(5)
+            return Outcome()
+
+    http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(server.Bridge(SlowPipeline())))
+    thread = Thread(target=http.serve_forever, daemon=True)
+    thread.start()
+    connection = HTTPConnection(*http.server_address, timeout=5)
+    try:
+        connection.request("POST", "/analyze", json.dumps(request([speech(1, "p2", "new")])),
+                           {"Accept": "application/x-ndjson", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        assert response.status == 200
+        assert json.loads(response.readline())["data"]["status"] == "analyzing"
+        assert not release.is_set()
+        release.set()
+        assert json.loads(response.readline())["type"] == "result"
+        assert response.read() == b""
+    finally:
+        release.set()
+        connection.close()
+        http.shutdown()
+        http.server_close()
+        thread.join(5)

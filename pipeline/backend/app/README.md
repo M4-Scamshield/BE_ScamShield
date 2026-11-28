@@ -69,10 +69,10 @@ python3 sql/load.py run1 30 5          # 30통화 × 화자 2 × 5발화 (DEV_EN
 | `roles` | `api,executor` | 이 프로세스가 맡을 역할 |
 | `kafka.partitions` | 6 | 토픽 파티션 = 소비 스레드 수 |
 | `executor.workers` | 4 | 동시에 도는 작업 수 (가상 스레드) |
-| `executor.lease-seconds` / `max-attempts` | 30 / 3 | 임대 시간 / 시도 한도 |
+| `executor.lease-seconds` / `max-attempts` | 210 / 1 | 임대 시간 / 작업 시도 한도. 에이전트 요청 전체를 반복하지 않음 |
 | `agent.mode` | `fake` | `http`면 `agent.url`로 POST |
 | `agent.fake.failure-rate` | 0.0 | 가짜 AI 실패 주입 |
-| `agent.context-size` | 6 | 요청에 붙는 앞 문맥 개수 |
+| `agent.timeout-ms` | 180000 | 진행 이벤트를 포함한 HTTP 요청 전체 시간 한도 |
 | `stt.mode` | `fake` | `rtzr`면 리턴제로 스트리밍. `.env`의 `STT_MODE`로도 켠다 |
 | `stt.rtzr.keywords` | 사기 용어 7개 | 키워드 부스팅 (쉼표 구분, 한글·공백만) |
 | `stt.max-sessions` | 5 | 동시 STT 세션(화자) 상한. 넘으면 업로드 WS 를 1013 으로 닫는다 |
@@ -108,4 +108,48 @@ node tools/stream_pcm.mjs /tmp/a.pcm           # 통화 만들고 실시간 속�
 
 ## 아직 없는 것
 
-계정 단위 제한(지금 통화 생성 제한은 IP 기준, 인스턴스 메모리), 분석 실패 알림, 다중 api 인스턴스 SSE 전달.
+계정 단위 제한(지금 통화 생성 제한은 IP 기준, 인스턴스 메모리), 다중 api 인스턴스 SSE 전달.
+
+## 에이전트 분석·실패·진행 이벤트 계약
+
+브리지는 `CallPipeline.analyze(history, new_lines, state, now, on_progress=...)`를 한 번 호출한다.
+BE의 `context`는 대상 구간 앞의 **전체 대화**, `turns`는 대상 구간의 발화·사용자 입력이다.
+둘 다 DB의 원래 `seq`를 유지하고 브리지에서 `NewLine`으로 변환한다. `state.agent`는 최신 저장 상태를 그대로 전달한다.
+`state.transcript`는 이전 응답과의 호환을 위해 남기며, 분석 문맥은 DB에서 읽은 `context`로 구성한다.
+실패 뒤에는 대상 구간에 이미 읽은 발화가 포함될 수 있으므로, 브리지는 최신 `state.agent.line_refs` 길이까지를
+DB 원본에서 복원한 `history`로, 그 뒤를 `new_lines`로 전달한다. 상태를 초기화하거나 같은 발화를 중복 추가하지 않는다.
+
+브리지 HTTP는 기존 JSON 응답과 `Accept: application/x-ndjson`을 지원한다. 스트림은 줄마다
+`{"type":"progress","data":{...}}`를 즉시 flush하고, 마지막에 `result` 또는 `error` 프레임을 보낸다.
+BE는 진행·결과를 기존 outbox에 저장하므로 SSE 재접속 시 `Last-Event-ID`로 재생할 수 있다.
+
+| SSE 이벤트 | 주요 필드 |
+|---|---|
+| `analysis_progress` | `eventSeq`, `callId`, `jobId`, `attempt`, `stateVersion`, `coveredFrom`, `coveredTo`, `progress` |
+| `analysis_result` | 같은 식별 필드와 `analysis_status`, nullable `status`·`score`·`action`, `failures`, `successfulSeqs`, `failedSeqs`, `analyzedTo`, `adoptedCurrent`, `stateApplied`, `context_seqs`, `evidenceSeqs`, `findings` |
+
+`progress`는 에이전트 이벤트 원본이다. `status`는 `analyzing|completed|failed`, `stage`는 `pipeline|jev|llm`,
+`state`는 수법 코드 또는 null, `attempt`는 해당 단계의 시도 번호(최대 4), `seqs`는 해당 단계의 대상 발화 번호다.
+바깥 `attempt`는 BE 작업 임대 시도 번호이며, 안쪽 `progress.attempt`와 구분해야 한다.
+`failures` 항목은 `{stage, code, state, attempts, seqs}`이며 원문·예외 메시지를 포함하지 않는다.
+`context_seqs`는 보조 맥락 번호로 직접 위험 근거인 `evidenceSeqs`와 구분한다. 수법별 `findings`에도 포함된다.
+
+프론트는 통화·작업·시도·대상 구간을 함께 비교하고, 같은 작업에서는 `eventSeq`가 큰 이벤트만 반영한다.
+`analysis_result`를 받은 뒤 같은 작업의 진행 이벤트로 되돌아가지 않는다. 분석 완료 표시는 결과의 `successfulSeqs` 또는
+연속 성공 지점인 `analyzedTo`를 기준으로 한다. `coveredTo`나 단계별 `progress` 수신만으로 완료 처리하지 않는다.
+실패한 번호는 성공 구간에서 제외하고 기존 구간에 포함되어 있었다면 구간을 나누어 제거한다.
+
+실패는 HTTP 200 결과에서도 `analysis_status=failed`로 올 수 있다. 실패 결과도 상태·실패 내역을 저장하되,
+점수가 null이면 현재 위험 점수를 유지한다. 부분 실패의 위험 점수는 기존 점수를 올릴 수 있고 낮추지는 않는다.
+작업은 `FAILED`로 끝내며 자동 재요청하지 않는다. 새 입력으로 생성되는 다음 작업은 미완료 구간부터 요청하되,
+이미 읽은 발화는 에이전트의 대화 이력으로 유지한다. 이전 실패가 에이전트 응답에 남아 있으면 해당 발화도 계속 미완료다.
+HTTP 오류·스트림 단절·시간 초과도 동일하게 실패 결과로 저장하며 점수를 0으로 대체하지 않는다.
+
+`GET /api/analysis/calls/{callId}`는 `current_score`·`risk_status`와 마지막 `analysis_progress`·`analysis_result`를 반환한다.
+마지막 진행·결과의 작업과 `eventSeq`를 비교하면 재접속 후에도 진행 상태를 복원할 수 있다.
+저장 구조 변경은 Flyway `V6__analysis_failures.sql`에서 적용한다. 분석 전 점수는 null이다.
+
+에이전트가 단계마다 최초 1회 + 추가 3회 시도한다. 기본 HTTP 180초는 Jev 4×10초,
+병렬 Haiku 4×(최대 2×12초)와 재시도 대기(두 단계 합계 7초), 여유 시간을 포함한다.
+임대 210초는 HTTP 전체 한도보다 길어야 하며 잘못 설정하면 시작 시 거부한다.
+`max-attempts`를 늘리면 임대 만료·저장 실패 뒤 요청이 다시 실행될 수 있으므로 운영 기본값 1을 유지한다.

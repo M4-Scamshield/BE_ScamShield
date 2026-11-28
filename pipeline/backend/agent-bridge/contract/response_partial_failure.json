@@ -1,0 +1,73 @@
+{
+  "status": "위험",
+  "score": 40,
+  "action": "WARN",
+  "message": "stop",
+  "reason": "risk",
+  "evidenceSeqs": [
+    1
+  ],
+  "findings": [
+    {
+      "code": "F1",
+      "name": "자산 넘기기",
+      "points": 40,
+      "reason": "risk",
+      "message": "stop",
+      "evidenceSeqs": [
+        1
+      ],
+      "context_seqs": [
+        2
+      ]
+    }
+  ],
+  "analysis_status": "failed",
+  "failures": [
+    {
+      "stage": "llm",
+      "code": "TIMEOUT",
+      "state": "F2",
+      "attempts": 4,
+      "seqs": [
+        1
+      ]
+    }
+  ],
+  "context_seqs": [
+    2
+  ],
+  "newState": {
+    "transcript": [
+      "[p2] new"
+    ],
+    "agent": {
+      "handled": {
+        "F1": {
+          "judgment": "risky",
+          "reason": "risk",
+          "response": "stop",
+          "actions": [],
+          "evidence_seqs": [
+            1
+          ],
+          "context_seqs": [
+            2
+          ],
+          "judged_at": 10.0
+        }
+      },
+      "failures": {
+        "F2": {
+          "stage": "llm",
+          "code": "TIMEOUT",
+          "state": "F2",
+          "attempts": 4,
+          "seqs": [
+            1
+          ]
+        }
+      }
+    }
+  }
+}

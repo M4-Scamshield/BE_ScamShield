@@ -1,30 +1,9 @@
-"""scam-agent(상태별 판단: Jev 로 상태 6개 → Yes 인 상태마다 Claude Haiku 판단)를 파이프라인 계약 ②(POST /analyze)로 감싸는 얇은 다리.
+"""Stateless adapter for CallPipeline.analyze.
 
-- agent 코드는 고치지 않는다. 팀 레포를 import 해서 CallPipeline.analyze 를 부른다.
-- 상태를 여기서 들고 있지 않는다. 요청의 state 에서 대화와 agent 상태를 받아 넘기고, 결과를 newState 로 돌려준다
-  → 같은 요청을 재시도해도 발화나 판단이 두 번 쌓이지 않는다.
-  newState = {transcript: 방 전체 대화, agent: agent state}. agent 가 없는 옛 상태는 빈 상태로 본다.
-- 통화방 하나 = 분석 하나. 참가자마다 자기 마이크만 올리고(trackId = 참가자 id), 여기서는 방 전체 대화를
-  "[<trackId>] 말" 로 이어 붙여 한 번에 판단한다. 누가 보호 대상인지 정하지 않는다.
-- 요청 하나 = analyze 한 번(history = 이전 대화, new_lines = 이번 구간의 줄과 seq) = Jev 한 번(+ Yes 인 상태마다 Haiku).
-  PipelineError 면 502 → 파이프라인이 구간 전체를 재시도한다.
-  발화 시각은 아직 BE 가 보내지 않아 요청을 받은 시각으로 대신한다(점수 감소를 잰다).
-
-결과 변환 (판단은 agent, 여기서는 형식만 바꾼다)
-  status 위험 → action WARN, 주의·정상 → OBSERVE
-  score: 위험이면 그대로, 아니면 39 이하로 낮춘다(ResultApplier 가 40 이상을 SUSPECT 로 알리므로 위험일 때만 알림)
-  message (사용자 안내)·reason (근거)·evidence_seqs → evidenceSeqs 는 agent 출력 그대로
-    (agent 는 message·reason 을 가장 앞선 위험 상태 하나에서만 고른다 → 새 수법이 잡혀도 안 바뀔 수 있다)
-  findings: 위험(risky)으로 판정된 수법 하나하나 = agent 상태 handled 를 형식만 바꾼 것. 먼저 잡힌 순서.
-    {code, name, points, reason, message, evidenceSeqs}. 화면은 이걸로 수법별 근거를 따로 보여 준다.
-    evidenceSeqs 는 agent 가 붙인 그대로(그 상태가 Yes 로 잡힌 묶음의 줄 전부, 화자 구분 없음)
-
-대기 시간: Jev 10초 + Haiku 최대 2×12초(tool 왕복 1번, 상태끼리는 동시) ≈ 34초.
-  파이프라인 쪽 agent.timeout-ms(55초)와 executor.lease-seconds 는 이보다 길어야 한다(application.yml).
-
-실행: uv run --project <scam-agent> python server.py [--offline] [--port 9000]
-  --offline : Jev·Haiku 대신 agent 의 오프라인 대역 (키 없이 연결 확인용)
-  그 외     : TYPESAFE_API_KEY, ANTHROPIC_API_KEY 필요 (없으면 시작할 때 멈춘다)
+The request context contains the complete conversation before turns, with original
+seqs. Agent state is round-tripped without interpretation. Accept application/x-ndjson
+for live progress frames followed by one result (or error); JSON remains supported.
+Retries belong to the agent (up to four attempts per stage), never to this bridge.
 """
 import argparse
 import json
@@ -33,6 +12,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 
 # 기본값은 env 가 없을 때만 계산한다 — 컨테이너(/bridge/server.py)에는 parents[2] 가 없다
 AGENT_DIR = Path(os.environ.get("AGENT_DIR") or Path(__file__).resolve().parents[2] / "team" / "scam-agent")
@@ -67,6 +47,7 @@ def findings(agent_state: dict | None) -> list[dict]:
         "reason": h.get("reason") or None,
         "message": h.get("response") or None,
         "evidenceSeqs": sorted(h.get("evidence_seqs") or []),
+        "context_seqs": sorted(h.get("context_seqs") or []),
     } for code, h in risky]
 
 
@@ -74,8 +55,12 @@ def to_response(outcome) -> dict:
     """agent 결과 → 계약 ② 응답. newState 는 호출한 쪽이 채운다."""
     warn = outcome.status == "위험"
     return {
-        "score": outcome.score if warn else min(outcome.score, NOT_DANGER_MAX_SCORE),
-        "action": "WARN" if warn else "OBSERVE",
+        "status": outcome.status,
+        "score": None if outcome.score is None else outcome.score if warn else min(outcome.score, NOT_DANGER_MAX_SCORE),
+        "action": None if outcome.status is None else "WARN" if warn else "OBSERVE",
+        "analysis_status": outcome.analysis_status,
+        "failures": [failure.model_dump(mode="json") if hasattr(failure, "model_dump") else failure for failure in outcome.failures],
+        "context_seqs": list(outcome.context_seqs),
         "message": outcome.message,
         "reason": outcome.reason,
         "evidenceSeqs": list(outcome.evidence_seqs),
@@ -87,17 +72,26 @@ class Bridge:
     def __init__(self, pipeline: CallPipeline):
         self.pipeline = pipeline
 
-    def analyze(self, req: dict) -> tuple[int, dict]:
+    def analyze(self, req: dict, on_progress=None) -> tuple[int, dict]:
         now = time.time()  # 발화 시각 대신 요청을 받은 시각
         turns = req.get("turns") or []
         if not turns:
             return 400, {"error": "turns 가 비어 있다"}
         state = req.get("state") or {}
-        prior = list(state.get("transcript") or [])
-        lines = [turn_text(t) for t in turns]
-        new_lines = [NewLine(seq=t["seq"], text=line) for t, line in zip(turns, lines)]
+        # Failed seqs can be requested again although the agent already consumed them.
+        # Its line_refs describe ALL consumed lines, not just successfully analyzed lines.
+        # Preserve the latest memory verbatim and rebuild that history from DB rows.
+        context = req.get("context") or []
+        conversation = [NewLine(seq=t["seq"], text=turn_text(t)) for t in context + turns]
+        agent = state.get("agent") or {}
+        consumed = len(agent["line_refs"]) if "line_refs" in agent else len(context)
+        if consumed >= len(conversation):
+            return 400, {"error": "no new conversation lines"}
+        history, new_lines = conversation[:consumed], conversation[consumed:]
+        prior = [line.text for line in history]
+        lines = [line.text for line in new_lines]
         try:
-            outcome = self.pipeline.analyze(prior, new_lines, state.get("agent"), now)
+            outcome = self.pipeline.analyze(history, new_lines, state.get("agent"), now, on_progress=on_progress)
         except PipelineError as exc:
             return 502, {"error": {"stage": exc.stage, "code": exc.code}}
         return 200, {**to_response(outcome), "newState": {"transcript": prior + lines, "agent": outcome.state}}
@@ -109,17 +103,47 @@ def make_handler(bridge: Bridge):
             if self.path != "/analyze":
                 return self._send(404, {"error": "not found"})
             t0, req = time.monotonic(), None
+            streaming = False
+            lock = Lock()
+
+            def frame(kind, data, **extra):
+                encoded = json.dumps({"type": kind, "data": data, **extra}, ensure_ascii=False).encode() + b"\n"
+                with lock:
+                    self.wfile.write(encoded)
+                    self.wfile.flush()
+
             try:
                 req = json.loads(self._body())
-                code, body = bridge.analyze(req)
-            except Exception as exc:  # 원인만 남기고 통화 내용은 로그에 쓰지 않는다
+                if not isinstance(req, dict) or not req.get("turns"):
+                    return self._send(400, {"error": "turns must not be empty"})
+                streaming = "application/x-ndjson" in self.headers.get("Accept", "")
+                if streaming:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.flush()
+
+                def progress(event):
+                    frame("progress", event.model_dump(mode="json"))
+
+                code, body = bridge.analyze(req, on_progress=progress if streaming else None)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as exc:
                 code, body = 500, {"error": type(exc).__name__}
             err = body.get("error")
             self.log_message("analyze call=%s job=%s -> %d %s %.0fms", (req or {}).get("callId"),
                              (req or {}).get("jobId"), code,
                              body.get("action") or (err.get("code") if isinstance(err, dict) else err or ""),
                              (time.monotonic() - t0) * 1000)
-            self._send(code, body)
+            if streaming:
+                try:
+                    frame("result" if code == 200 else "error", body, status=code)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            else:
+                self._send(code, body)
 
         def _body(self) -> bytes:
             if self.headers.get("Transfer-Encoding", "").lower() == "chunked":

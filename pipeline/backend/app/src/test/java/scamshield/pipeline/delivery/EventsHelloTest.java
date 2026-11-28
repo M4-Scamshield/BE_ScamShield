@@ -29,7 +29,7 @@ class EventsHelloTest {
         when(db.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(
                 Map.of("event_seq", 3L, "event_type", "alert", "payload", "{\"level\":\"WARN\"}")));
         CallAuth auth = mock(CallAuth.class); // require() 는 아무것도 안 함 = 토큰 통과
-        EventsController controller = new EventsController(new SseHub(3, 10), db, auth, 1);
+        EventsController controller = new EventsController(new SseHub(3, 10), db, auth, 1, new tools.jackson.databind.ObjectMapper());
         MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
         MvcResult r = mvc.perform(get("/api/analysis/calls/c1/events"))

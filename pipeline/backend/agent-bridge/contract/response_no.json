@@ -6,7 +6,21 @@
   "evidenceSeqs": [],
   "findings": [],
   "newState": {
-    "transcript": ["[p1] 저녁 뭐 먹을까"],
-    "agent": {"handled": {}, "call_context": {"purpose": "", "claimed_identity": ""}, "seen": [], "held": {}}
-  }
+    "transcript": [
+      "[p1] 저녁 뭐 먹을까"
+    ],
+    "agent": {
+      "handled": {},
+      "call_context": {
+        "purpose": "",
+        "claimed_identity": ""
+      },
+      "seen": [],
+      "held": {}
+    }
+  },
+  "status": "정상",
+  "analysis_status": "completed",
+  "failures": [],
+  "context_seqs": []
 }

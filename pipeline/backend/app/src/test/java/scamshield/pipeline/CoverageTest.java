@@ -53,7 +53,7 @@ class CoverageTest extends PipelineTestSupport {
         apply(slow, analyze(slow));
         Lease next = lease();
         assertEquals(4, next.coveredFrom(), "임대 순간 from 을 analyzedTo+1 로 다시 맞춘다");
-        assertTrue(jobs.snapshot(next, 6).turns().stream().anyMatch(t -> t.seq() == 4),
+        assertTrue(jobs.snapshot(next).turns().stream().anyMatch(t -> t.seq() == 4),
                 "요청 turns 에 seq 4 가 실제로 들어 있어야 한다");
         apply(next, analyze(next));
 

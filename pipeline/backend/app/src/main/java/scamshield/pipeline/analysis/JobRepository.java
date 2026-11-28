@@ -111,21 +111,20 @@ public class JobRepository {
                 where job_id = ?""", next, truncate(error), next, jobId);
     }
 
-    /** AI 요청 만들기: 이번 구간 + 앞 N개 문맥 + Agent 상태. */
-    public AnalysisRequest snapshot(Lease l, int contextSize) {
+    /** AI 요청 만들기: 원래 seq를 유지한 전체 이전 대화 + 이번 구간 + 최신 Agent 상태. */
+    public AnalysisRequest snapshot(Lease l) {
         List<AnalysisRequest.Turn> rows = new ArrayList<>(db.query("""
                 select seq, 'SPEECH', track_id, text, null from utterance
-                where call_id = ? and seq <= ? order by seq desc limit ?""",
-                (rs, i) -> turn(rs), l.callId(), l.coveredTo(), (l.coveredTo() - l.coveredFrom() + 1) + contextSize));
+                where call_id = ? and seq <= ? order by seq""",
+                (rs, i) -> turn(rs), l.callId(), l.coveredTo()));
         rows.addAll(db.query("""
                 select seq, 'INPUT', 'USER', value, input_type from user_input
-                where call_id = ? and seq <= ? order by seq desc limit ?""",
-                (rs, i) -> turn(rs), l.callId(), l.coveredTo(), (l.coveredTo() - l.coveredFrom() + 1) + contextSize));
+                where call_id = ? and seq <= ? order by seq""",
+                (rs, i) -> turn(rs), l.callId(), l.coveredTo()));
         rows.sort(Comparator.comparingLong(AnalysisRequest.Turn::seq));
 
         List<AnalysisRequest.Turn> turns = rows.stream().filter(t -> t.seq() >= l.coveredFrom()).toList();
-        List<AnalysisRequest.Turn> before = rows.stream().filter(t -> t.seq() < l.coveredFrom()).toList();
-        List<AnalysisRequest.Turn> context = before.subList(Math.max(0, before.size() - contextSize), before.size());
+        List<AnalysisRequest.Turn> context = rows.stream().filter(t -> t.seq() < l.coveredFrom()).toList();
 
         JsonNode state = db.queryForObject("select cast(state as char) from agent_state where call_id = ?",
                 (rs, i) -> readTree(rs.getString(1)), l.callId());

@@ -59,6 +59,25 @@ class AgentContractTest extends PipelineTestSupport {
     }
 
     @Test
+    void failuresRetainNullAndPartialRiskAndSeparateContextReferences() throws Exception {
+        AnalysisResponse failed = read("response_failed.json");
+        assertNull(failed.score());
+        assertNull(failed.status());
+        assertNull(failed.action());
+        assertFalse(failed.completed());
+        assertEquals(4, failed.failures().getFirst().attempts());
+        assertEquals(List.of(1L), failed.failures().getFirst().seqs());
+
+        AnalysisResponse partial = read("response_partial_failure.json");
+        assertEquals(40, partial.score());
+        assertEquals("위험", partial.status());
+        assertFalse(partial.completed());
+        assertEquals(List.of(2L), partial.contextSeqs());
+        assertEquals(List.of(2L), partial.findings().getFirst().contextSeqs());
+        assertEquals(List.of(1L), partial.findings().getFirst().evidenceSeqs());
+    }
+
+    @Test
     @DisplayName("오탐(JEV Yes → Gemini 재판단 false) 응답: 근거는 저장하고 경고는 내지 않는다")
     void falsePositiveRaisesNoAlert() throws Exception {
         AnalysisResponse fp = read("response_false_positive.json");
