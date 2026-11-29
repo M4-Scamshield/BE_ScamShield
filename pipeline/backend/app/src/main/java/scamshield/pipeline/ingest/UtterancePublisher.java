@@ -3,6 +3,7 @@ package scamshield.pipeline.ingest;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +42,14 @@ public class UtterancePublisher {
         Instant now = Instant.now();
         return send(new UtteranceEvent(UUID.randomUUID().toString(), UtteranceEvent.INPUT, callId, "USER",
                 0, null, 1, null, null, value, true, null, inputType, replyToEvent, now, now, now));
+    }
+
+    public String publishChat(String callId, String senderId, String messageId, String text) {
+        Instant now = Instant.now();
+        String eventId = UUID.nameUUIDFromBytes((callId + "\0" + senderId + "\0" + messageId)
+                .getBytes(StandardCharsets.UTF_8)).toString();
+        return send(new UtteranceEvent(eventId, UtteranceEvent.CHAT, callId, senderId,
+                0, messageId, 1, null, null, text, true, null, null, null, now, now, now));
     }
 
     private String send(UtteranceEvent e) {

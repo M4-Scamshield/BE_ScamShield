@@ -37,6 +37,8 @@ public class FakeAgentClient implements AgentClient {
 
     @Override
     public AnalysisResponse analyze(AnalysisRequest r) throws Exception {
+        if (!r.chat().isEmpty())
+            throw new IllegalStateException("URL chat requires agent.mode=http (bridge --offline supports local tests)");
         ThreadLocalRandom rnd = ThreadLocalRandom.current();
         Thread.sleep(delayMs + (jitterMs > 0 ? rnd.nextLong(jitterMs) : 0));
         if (rnd.nextDouble() < failureRate) throw new IllegalStateException("fake agent 실패(주입)");

@@ -76,12 +76,12 @@ public class ResultApplier {
         db.update("""
                 insert into analysis_result(job_id, attempt, attempt_token, covered_from_seq, covered_to_seq, score,
                     action, message, reason, evidence_seqs, adopted_current, state_applied, agent_started_at, agent_finished_at,
-                    status, analysis_status, failures, context_seqs, findings)
-                values (?,?,?,?,?,?,?,?,?,cast(? as json),?,?,?,?,?,?,cast(? as json),cast(? as json),cast(? as json))""",
+                    status, analysis_status, failures, context_seqs, findings, url_analyses, call_analyzed)
+                values (?,?,?,?,?,?,?,?,?,cast(? as json),?,?,?,?,?,?,cast(? as json),cast(? as json),cast(? as json),cast(? as json),?)""",
                 l.jobId(), l.attempt(), l.token(), l.coveredFrom(), l.coveredTo(), res.score(), res.action(),
                 res.message(), res.reason(), write(evidence), adoptCurrent, stateApplied,
                 Timestamp.from(agentStarted), Timestamp.from(agentFinished), res.status(), res.analysisStatus(),
-                write(res.failures()), write(res.contextSeqs()), write(res.findings()));
+                write(res.failures()), write(res.contextSeqs()), write(res.findings()), write(res.urlAnalyses()), res.callAnalyzed());
         // last_insert_id() 는 연결 단위라 같은 트랜잭션(같은 연결) 안에서 안전하다
         Long resultId = db.queryForObject("select last_insert_id()", Long.class);
 
@@ -142,7 +142,8 @@ public class ResultApplier {
                 "analysis_status", res.analysisStatus(), "status", res.status(), "score", res.score(),
                 "action", res.action(), "message", res.message(), "reason", res.reason(),
                 "failures", res.failures(), "context_seqs", res.contextSeqs(), "evidenceSeqs", evidence,
-                "findings", res.findings(), "successfulSeqs", successfulSeqs,
+                "findings", res.findings(), "url_analyses", res.urlAnalyses(), "call_analyzed", res.callAnalyzed(),
+                "successfulSeqs", successfulSeqs,
                 "failedSeqs", failedSeqs.stream().sorted().toList(), "analyzedTo", analyzedTo,
                 "adoptedCurrent", adoptCurrent, "stateApplied", stateApplied));
         db.update("update call_state set last_event_seq = ? where call_id = ?", eventSeq, l.callId());

@@ -125,4 +125,29 @@ class HttpAgentClientTest {
         assertEquals(List.of(2L), response.contextSeqs());
         assertEquals(List.of(2L), response.findings().getFirst().contextSeqs());
     }
+
+    @Test
+    void sendsChatWithServerSequenceAndReadsUrlOnlyResultWithoutInventingCallScore() throws Exception {
+        String result = contract("response_url_chat.json");
+        server.createContext("/analyze", exchange -> {
+            var sent = json.readTree(exchange.getRequestBody().readAllBytes());
+            assertEquals("p2:m1", sent.path("chat").get(0).path("id").asString());
+            assertEquals(1, sent.path("chat").get(0).path("seq").asLong());
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            byte[] bytes = result.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var body = exchange.getResponseBody()) { body.write(bytes); }
+        });
+        server.start();
+        var req = new AnalysisRequest("call", 3, 1, 1, 1, List.of(),
+                List.of(new AnalysisRequest.Turn(1, "CHAT", "p2", "https://example.com", null, "m1")), null, 0);
+        var response = client(5000).analyze(req);
+        assertTrue(response.completed());
+        assertFalse(response.callAnalyzed());
+        assertNull(response.score());
+        assertNull(response.action());
+        assertEquals("m1", response.urlAnalyses().getFirst().messageId());
+        assertEquals("unknown", response.urlAnalyses().getFirst().judgment());
+        assertTrue(response.urlAnalyses().getFirst().tool().path("is_mock").asBoolean());
+    }
 }

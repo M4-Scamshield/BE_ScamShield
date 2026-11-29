@@ -49,7 +49,7 @@ abstract class PipelineTestSupport {
     }
 
     private static final List<String> TABLES = List.of("outbox", "agent_action", "alert", "analyzed_segment",
-            "analysis_result", "analysis_job", "user_input", "utterance", "agent_state", "call_state", "call_session", "call_token");
+            "analysis_result", "analysis_job", "chat_input", "user_input", "utterance", "agent_state", "call_state", "call_session", "call_token");
 
     @Autowired JdbcTemplate db;
     @Autowired TransactionTemplate tx;
@@ -134,10 +134,11 @@ abstract class PipelineTestSupport {
     List<Long> unanalyzed(String callId) {
         return db.queryForList("""
                 select s.seq from (select seq from utterance where call_id = ?
-                                   union all select seq from user_input where call_id = ?) s
+                                   union all select seq from user_input where call_id = ?
+                                   union all select seq from chat_input where call_id = ?) s
                 where not exists (select 1 from analyzed_segment a
                                   where a.call_id = ? and s.seq between a.from_seq and a.to_seq)
-                order by s.seq""", Long.class, callId, callId, callId);
+                order by s.seq""", Long.class, callId, callId, callId, callId);
     }
 
     /** 모든 작업이 끝 상태로 수렴했고, 위험 결과가 있는데 경고가 없는 통화가 없다. */

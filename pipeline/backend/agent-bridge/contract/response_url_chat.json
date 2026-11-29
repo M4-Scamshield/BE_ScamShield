@@ -1,0 +1,74 @@
+{
+  "status": null,
+  "score": null,
+  "action": null,
+  "message": null,
+  "reason": null,
+  "evidenceSeqs": [],
+  "context_seqs": [],
+  "findings": [],
+  "analysis_status": "completed",
+  "failures": [],
+  "call_analyzed": false,
+  "url_analyses": [
+    {
+      "messageId": "m1",
+      "senderId": "p2",
+      "seq": 1,
+      "url": "https://example.com/",
+      "judgment": "unknown",
+      "reason": "신고 이력이 조회되지 않았습니다. 안전하다는 뜻은 아닙니다.",
+      "tool": {
+        "status": "not_found",
+        "detail": "신고 이력이 조회되지 않았습니다. 안전하다는 뜻은 아닙니다.",
+        "is_mock": true
+      }
+    }
+  ],
+  "newState": {
+    "transcript": [],
+    "agent": {
+      "handled": {},
+      "call_context": {
+        "purpose": "",
+        "claimed_identity": ""
+      },
+      "seen": [],
+      "held": {},
+      "line_refs": [],
+      "failures": {}
+    },
+    "supervisor": {
+      "call_state": {
+        "handled": {},
+        "call_context": {
+          "purpose": "",
+          "claimed_identity": ""
+        },
+        "seen": [],
+        "held": {},
+        "line_refs": [],
+        "failures": {}
+      },
+      "chat_receipts": {
+        "p2:m1": {
+          "fingerprint": "5f70090968b6b0659c49d9e89c73d50b02065817f0a79474bb7182ea7cafcdcf",
+          "call_done": true,
+          "urls_done": true
+        }
+      },
+      "url_cache": {
+        "https://example.com/": {
+          "url": "https://example.com/",
+          "judgment": "unknown",
+          "reason": "신고 이력이 조회되지 않았습니다. 안전하다는 뜻은 아닙니다.",
+          "tool": {
+            "status": "not_found",
+            "detail": "신고 이력이 조회되지 않았습니다. 안전하다는 뜻은 아닙니다.",
+            "is_mock": true
+          }
+        }
+      }
+    }
+  }
+}

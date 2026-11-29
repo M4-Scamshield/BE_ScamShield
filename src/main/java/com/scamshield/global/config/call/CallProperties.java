@@ -12,5 +12,5 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  */
 @ConfigurationProperties("call")
 public record CallProperties(
-        @DefaultValue("4") int maxParticipants,
+        @DefaultValue("5") int maxParticipants,
         @DefaultValue("stun:stun.l.google.com:19302") List<String> stunUrls) {}

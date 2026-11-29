@@ -1,4 +1,4 @@
-"""Stateless adapter for CallPipeline.analyze.
+"""Stateless HTTP adapter for the call and Supervisor chat contracts.
 
 The request context contains the complete conversation before turns, with original
 seqs. Agent state is round-tripped without interpretation. Accept application/x-ndjson
@@ -19,12 +19,16 @@ AGENT_DIR = Path(os.environ.get("AGENT_DIR") or Path(__file__).resolve().parents
 sys.path.insert(0, str(AGENT_DIR))
 
 from scamshield.graph import CallPipeline, build_pipeline  # noqa: E402
-from scamshield.state import NewLine, PipelineError  # noqa: E402
+from scamshield.graph import SupervisorPipeline, build_supervisor_pipeline  # noqa: E402
+from scamshield.agents.url_agent import extract_urls  # noqa: E402
+from scamshield.state import AnalysisProgress, NewLine, PipelineError  # noqa: E402
 from scamshield.tactics import POINTS, PRIORITY, STATES  # noqa: E402
 
 
 def turn_text(t: dict) -> str:
     """agent 에 넘기고 newState 에 남기는 줄. 화자는 trackId(참가자 id) 로 표시한다."""
+    if t.get("kind") == "CHAT":
+        return f"[사용자 입력] {t['text']}"
     if t.get("kind") == "INPUT":
         return f"[사용자 입력 {t.get('inputType')}] {t['text']}"
     return f"[{t.get('trackId')}] {t['text']}"
@@ -97,6 +101,79 @@ class Bridge:
         return 200, {**to_response(outcome), "newState": {"transcript": prior + lines, "agent": outcome.state}}
 
 
+class SupervisorBridge:
+    """Adapt the additive chat contract while retaining legacy call state/history.
+
+    Rebuild only the lines actually consumed by the call agent. URL-only chat does
+    not enter its line_refs, so counting all input rows would corrupt later STT.
+    """
+    def __init__(self, pipeline: SupervisorPipeline):
+        self.pipeline = pipeline
+
+    def analyze(self, req: dict, on_progress=None) -> tuple[int, dict]:
+        turns, chat = req.get("turns") or [], req.get("chat") or []
+        if not turns and not chat:
+            return 400, {"error": "turns or chat must not be empty"}
+        state = req.get("state") or {}
+        context = req.get("context") or []
+        rows = {t["seq"]: t for t in context + turns}
+        # chat-only HTTP clients can omit turns. Java includes CHAT rows for coverage.
+        for message in chat:
+            rows.setdefault(message["seq"], {"seq": message["seq"], "kind": "CHAT", "text": message["text"]})
+        agent = state.get("agent") or {}
+        memory = dict(state.get("supervisor") or {})
+        if agent:
+            memory["call_state"] = agent
+        refs = agent.get("line_refs")
+        if refs is not None:
+            if any(ref.get("seq") not in rows for ref in refs):
+                return 400, {"error": "context must contain consumed call lines"}
+            history = [NewLine(seq=ref["seq"], text=turn_text(rows[ref["seq"]])) for ref in refs]
+        else:
+            history = [NewLine(seq=t["seq"], text=turn_text(t)) for t in context if t.get("kind") != "CHAT"]
+        consumed = {line.seq for line in history}
+        new_lines = [NewLine(seq=t["seq"], text=turn_text(t)) for t in sorted(rows.values(), key=lambda t: t["seq"])
+                     if t.get("kind") != "CHAT" and t["seq"] not in consumed]
+        def progress(event):
+            if on_progress and event.status == "analyzing":
+                on_progress(event)
+        try:
+            outcome = self.pipeline.analyze(history, new_lines, memory or None, time.time(), chat=chat, on_progress=progress)
+        except PipelineError as exc:
+            return 502, {"error": {"stage": exc.stage, "code": exc.code}}
+        call_state = outcome.state["call_state"]
+        appended = [line.model_dump() if hasattr(line, "model_dump") else line for line in outcome.appended_lines]
+        transcript = [line.text for line in history] + [line["text"] for line in appended]
+        body = to_response(outcome.call) if outcome.call is not None else {
+            "status": None, "score": None, "action": None, "message": None, "reason": None,
+            "evidenceSeqs": [], "context_seqs": [], "findings": [],
+        }
+        analyses = [item.model_dump(mode="json") if hasattr(item, "model_dump") else item for item in outcome.url_analyses]
+        by_url = {item["url"]: item for item in analyses}
+        results, failures = [], [f.model_dump(mode="json") if hasattr(f, "model_dump") else f for f in outcome.failures]
+        for message in chat:
+            source = rows[message["seq"]]
+            sender, _, client_id = message["id"].partition(":")
+            sender = source.get("trackId") or sender
+            client_id = source.get("messageId") or client_id or message["id"]
+            for url in extract_urls(message["text"]):
+                if url not in by_url:
+                    continue  # already completed message, suppressed by agent receipts
+                result = by_url[url]
+                results.append({"messageId": client_id, "senderId": sender, "seq": message["seq"], **result})
+                if result["judgment"] == "error":
+                    failures.append({"stage": "url", "code": "LOOKUP_FAILED", "state": None, "attempts": 1,
+                                     "seqs": [message["seq"]]})
+        body.update({"analysis_status": "failed" if failures else outcome.analysis_status, "failures": failures,
+                     "call_analyzed": outcome.call is not None, "url_analyses": results,
+                     "newState": {"transcript": transcript, "agent": call_state, "supervisor": outcome.state}})
+        if on_progress:
+            # URL lookup failures belong to the final result too; don't emit completed early.
+            # AnalysisProgress's failure schema is call-specific, so URL detail stays in result.failures.
+            on_progress(AnalysisProgress(status=body["analysis_status"], seqs=sorted(t["seq"] for t in turns)))
+        return 200, body
+
+
 def make_handler(bridge: Bridge):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -114,8 +191,8 @@ def make_handler(bridge: Bridge):
 
             try:
                 req = json.loads(self._body())
-                if not isinstance(req, dict) or not req.get("turns"):
-                    return self._send(400, {"error": "turns must not be empty"})
+                if not isinstance(req, dict) or not (req.get("turns") or req.get("chat")):
+                    return self._send(400, {"error": "turns or chat must not be empty"})
                 streaming = "application/x-ndjson" in self.headers.get("Accept", "")
                 if streaming:
                     self.send_response(200)
@@ -176,10 +253,10 @@ def main():
     p.add_argument("--port", type=int, default=9000)
     a = p.parse_args()
     try:
-        pipeline = build_pipeline(offline=a.offline)
+        pipeline = build_supervisor_pipeline(offline=a.offline)
     except PipelineError as exc:  # 키 값은 찍지 않는다
         sys.exit(f"agent 설정 오류: {exc.message} (키 없이 시험하려면 --offline)")
-    bridge = Bridge(pipeline)
+    bridge = SupervisorBridge(pipeline)
     server = ThreadingHTTPServer((a.host, a.port), make_handler(bridge))
     mode = "offline" if a.offline else "jev+haiku"
     print(f"agent-bridge {mode} http://{a.host}:{a.port}/analyze (agent={AGENT_DIR})", flush=True)

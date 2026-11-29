@@ -8,7 +8,9 @@ import java.util.List;
  * AI 응답 (계약 ②). action = OBSERVE | ACQUIRE | VERIFY | WARN (이름은 AI 합의 전).
  * message = 사용자 안내, reason = 탐지 근거(의심일 때만, 없으면 null).
  * findings = 위험으로 판정된 수법 하나하나(먼저 잡힌 순서). 없으면 빈 목록. 점수는 이 수법들의 점수 합에서 온다.
- * status·score는 판단 실패 시 null이다. analysis_status·failures는 위험 판정과 별도로 보존한다.
+ * status·score는 판단 실패 또는 통화 분석 없는 URL 전용 결과에서 null이다.
+ * call_analyzed=false인 URL 전용 결과는 기존 통화 점수를 갱신하지 않는다.
+ * url_analyses는 메시지·발신자 ID와 seq로 원래 채팅에 연결한다. Mock 여부도 보존한다.
  * context_seqs는 직접 위험 근거와 구분되는 보조 맥락이다.
  * newState 는 실패 내역을 포함해 다음 호출에 그대로 돌려줄 상태. null 이면 상태를 바꾸지 않는다.
  * 응답 예시는 backend/agent-bridge/contract/*.json (AgentContractTest 가 이 record 로 읽는다).
@@ -24,7 +26,9 @@ public record AnalysisResponse(
         String status,
         @JsonProperty("analysis_status") String analysisStatus,
         List<Failure> failures,
-        @JsonProperty("context_seqs") List<Long> contextSeqs) {
+        @JsonProperty("context_seqs") List<Long> contextSeqs,
+        @JsonProperty("url_analyses") List<UrlAnalysis> urlAnalyses,
+        @JsonProperty("call_analyzed") Boolean callAnalyzed) {
 
     public static final String OBSERVE = "OBSERVE";
     public static final String ACQUIRE = "ACQUIRE";
@@ -36,14 +40,34 @@ public record AnalysisResponse(
         evidenceSeqs = evidenceSeqs == null ? List.of() : List.copyOf(evidenceSeqs);
         failures = failures == null ? List.of() : List.copyOf(failures);
         contextSeqs = contextSeqs == null ? List.of() : List.copyOf(contextSeqs);
+        urlAnalyses = urlAnalyses == null ? List.of() : List.copyOf(urlAnalyses);
+        callAnalyzed = callAnalyzed == null ? true : callAnalyzed;
         analysisStatus = analysisStatus == null ? "completed" : analysisStatus;
         if (!List.of("completed", "failed").contains(analysisStatus))
             throw new IllegalArgumentException("Unknown analysis_status");
-        if (!failures.isEmpty() || score == null) analysisStatus = "failed";
+        if (!failures.isEmpty() || (callAnalyzed && score == null)) analysisStatus = "failed";
+        if (!callAnalyzed && (score != null || action != null || status != null))
+            throw new IllegalArgumentException("URL-only response cannot change call risk");
         if (score != null && (score < 0 || score > 100)) throw new IllegalArgumentException("Invalid score");
     }
 
     public boolean completed() { return "completed".equals(analysisStatus); }
+
+    public AnalysisResponse(Integer score, String action, String message, String reason, List<Long> evidenceSeqs,
+                            List<Finding> findings, JsonNode newState, String status, String analysisStatus,
+                            List<Failure> failures, List<Long> contextSeqs) {
+        this(score, action, message, reason, evidenceSeqs, findings, newState, status, analysisStatus,
+                failures, contextSeqs, List.of(), true);
+    }
+
+    public record UrlAnalysis(String messageId, String senderId, long seq, String url, String judgment,
+                              String reason, JsonNode tool) {
+        public UrlAnalysis {
+            if (messageId == null || senderId == null || seq < 1 || url == null
+                    || !List.of("risky", "unknown", "error").contains(judgment))
+                throw new IllegalArgumentException("Invalid URL analysis");
+        }
+    }
 
     public static AnalysisResponse failed(AnalysisRequest request) {
         return new AnalysisResponse(null, null, null, null, List.of(), List.of(), null, null, "failed",
