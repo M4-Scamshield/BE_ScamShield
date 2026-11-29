@@ -44,7 +44,7 @@ curl -N -H "$A" -H 'Last-Event-ID: 1' localhost:8081/api/analysis/calls/$C/event
 기존 WebRTC 채팅 전송은 그대로 유지하며, 이 API는 분석용 복사본을 받는다.
 
 ```json
-{"messageId":"원래-WebRTC-메시지-ID","senderId":"p1","text":"여기서 확인하세요 https://example.com"}
+{"messageId":"webrtc-message-123","senderId":"p1","text":"여기서 확인하세요 https://example.com"}
 ```
 
 - `messageId`, `senderId`: 영문·숫자·`_`·`-`, 1~64자. `text`: 공백이 아닌 1~2,000자 원문.
@@ -61,7 +61,7 @@ curl -N -H "$A" -H 'Last-Event-ID: 1' localhost:8081/api/analysis/calls/$C/event
 동일한 통화별 작업 임대·상태 버전 검사를 사용하며, Java → 브리지 요청의 `chat`은 다음 형태다.
 
 ```json
-{"chat":[{"id":"p1:원래-WebRTC-메시지-ID","seq":42,"text":"여기서 확인하세요 https://example.com"}]}
+{"chat":[{"id":"p1:webrtc-message-123","seq":42,"text":"여기서 확인하세요 https://example.com"}]}
 ```
 
 브리지는 `build_supervisor_pipeline`을 사용한다. 음성이 없는 채팅 전용 요청도 처리하며,
