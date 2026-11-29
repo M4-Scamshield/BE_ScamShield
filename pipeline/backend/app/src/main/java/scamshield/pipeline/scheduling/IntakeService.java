@@ -45,15 +45,21 @@ public class IntakeService {
 
         Integer dup = db.queryForObject("""
                 select count(*) from (select 1 from utterance where event_id = ?
-                                      union all select 1 from user_input where event_id = ?) d""",
-                Integer.class, e.eventId(), e.eventId());
+                                      union all select 1 from user_input where event_id = ?
+                                      union all select 1 from chat_input where event_id = ?) d""",
+                Integer.class, e.eventId(), e.eventId(), e.eventId());
         if (dup != null && dup > 0) {
             log.debug("중복 이벤트 무시 {}", e.eventId());
             return;
         }
 
         long seq = st[0] + 1;
-        if (UtteranceEvent.INPUT.equals(e.kind())) {
+        if (UtteranceEvent.CHAT.equals(e.kind())) {
+            db.update("""
+                    insert into chat_input(call_id, seq, event_id, sender_id, message_id, text, received_at)
+                    values (?,?,?,?,?,?,?)""",
+                    e.callId(), seq, e.eventId(), e.trackId(), e.segmentId(), e.text(), ts(e.capturedAt()));
+        } else if (UtteranceEvent.INPUT.equals(e.kind())) {
             db.update("""
                     insert into user_input(call_id, seq, event_id, input_type, value, reply_to_event, received_at)
                     values (?,?,?,?,?,?,?)""",
@@ -77,8 +83,10 @@ public class IntakeService {
         payload.put("trackId", e.trackId());
         payload.put("text", e.text());
         payload.put("inputType", e.inputType());
-        db.update("insert into outbox(call_id, event_seq, event_type, payload) values (?,?,'utterance',cast(? as json))",
-                e.callId(), eventSeq, json.writeValueAsString(payload));
+        if (UtteranceEvent.CHAT.equals(e.kind())) payload.put("messageId", e.segmentId());
+        db.update("insert into outbox(call_id, event_seq, event_type, payload) values (?,?,?,cast(? as json))",
+                e.callId(), eventSeq, UtteranceEvent.CHAT.equals(e.kind()) ? "chat_received" : "utterance",
+                json.writeValueAsString(payload));
 
         int merged = db.update("""
                 update analysis_job set covered_to_seq = ?, snapshot_revision = ?

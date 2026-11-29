@@ -37,7 +37,50 @@ curl -H "$A" localhost:8081/api/analysis/calls/$C                              #
 curl -N -H "$A" -H 'Last-Event-ID: 1' localhost:8081/api/analysis/calls/$C/events  # 2번부터 재생
 ```
 
-## 테스트
+## URL 포함 전체채팅 수신 계약
+
+`POST /api/analysis/calls/{callId}/chats`에 통화 토큰(`Authorization: Bearer ...`)과 아래 JSON을 보낸다.
+프론트 연동 시에는 발신자가 전체채팅 한 건당 한 번 제출하고, 재시도할 때도 같은 `messageId`를 사용한다.
+기존 WebRTC 채팅 전송은 그대로 유지하며, 이 API는 분석용 복사본을 받는다.
+
+```json
+{"messageId":"원래-WebRTC-메시지-ID","senderId":"p1","text":"여기서 확인하세요 https://example.com"}
+```
+
+- `messageId`, `senderId`: 영문·숫자·`_`·`-`, 1~64자. `text`: 공백이 아닌 1~2,000자 원문.
+- URL 후보는 HTTP(S), `www.`, 일반 도메인 주소를 받는다. 계정 정보가 포함된 URL·이메일은 제외한다.
+- URL이 있으면 Kafka 확인 후 `202 {eventId, messageId}`, URL이 없으면 큐에 넣지 않고 `204`.
+  잘못된 형식은 `400`, 유효한 통화 토큰이 없으면 `401`이다.
+- `(callId, senderId, messageId)`가 같으면 같은 eventId다. 소비 단계에서 한 번만 저장·작업 생성한다.
+  같은 ID의 원문은 불변으로 취급하며 처음 접수한 내용이 유지된다. 수정한 메시지는 새 ID를 사용한다.
+- `senderId`는 클라이언트가 제공하는 식별자다. 통화 토큰은 방 접근을 확인하며 시그널링 참가자 신원과의 바인딩은 하지 않는다.
+- 이 입구는 **전체채팅 전용**이다. `recipientId`가 있는 개인채팅은 `400`으로 거절한다.
+  결과가 방 전체 SSE로 공유되므로 개인채팅의 분석·전달 범위는 별도 설계가 필요하다.
+
+서버는 `chat_input`에 원문을 저장하고 STT·기존 사용자 입력과 공통 `seq`를 부여한다.
+동일한 통화별 작업 임대·상태 버전 검사를 사용하며, Java → 브리지 요청의 `chat`은 다음 형태다.
+
+```json
+{"chat":[{"id":"p1:원래-WebRTC-메시지-ID","seq":42,"text":"여기서 확인하세요 https://example.com"}]}
+```
+
+브리지는 `build_supervisor_pipeline`을 사용한다. 음성이 없는 채팅 전용 요청도 처리하며,
+기존 `state.agent` 통화 기억을 Supervisor의 `call_state`로 이어받는다.
+다음 요청에는 `newState` 전체를 전달한다. 서버는 이를 `agent_state`에 저장한다.
+URL 전용으로 처리된 채팅은 통화 history에 임의로 추가하지 않고, 실제 `line_refs` 기준으로 복원한다.
+
+접수 이벤트는 `chat_received`, 분석 결과는 기존 `analysis_result` SSE에 보존된다.
+`url_analyses`의 `messageId`·`senderId`·`seq`로 원래 채팅을 찾고 URL별 `judgment`·`reason`·`tool`을 표시할 수 있다.
+`call_analyzed=false`이면 `score/status/action`은 null이고 기존 통화 위험 점수·경고는 유지된다.
+조회 오류는 `failures`에 `stage=url`, `code=LOOKUP_FAILED`, 해당 seq로 남으며 성공한 STT 구간은 유지된다.
+SSE 재접속 시 `Last-Event-ID`로 URL 결과도 재생하고, 현재 상태 API는 최신 `analysis_result`를 반환한다.
+
+**현재 에이전트의 조회 도구는 Mock이다.** `risky | unknown | error`만 반환하며 `tool.is_mock=true`를 보존한다.
+`unknown`은 안전 판정이 아니다. 실제 사이트 존재 확인·평판 조회·안전/위험 배지 UI·프론트 자동 제출은 후속 작업이다.
+Java 가짜 분석기(`agent.mode=fake`)는 URL 채팅을 명시적 실패로 처리한다. 로컬 URL 경로 시험은
+`agent.mode=http`와 브리지 `--offline`을 사용한다. 키 없이도 실제 Supervisor 연결 계약을 확인할 수 있다.
+
+## 테스트 명령
 
 ```bash
 ./gradlew test     # Docker 필요 — Testcontainers 가 MySQL 8.4 를 띄운다 (Kafka 는 안 씀)
@@ -52,6 +95,8 @@ DOCKER_HOST=unix://$HOME/.colima/default/docker.sock TESTCONTAINERS_DOCKER_SOCKE
 | `WindowTest` | 한 번에 보내는 구간이 언제 수렴하고 언제 발산하는가 |
 | `AgentStateTest` | 상태 CAS, 같은 안내 반복 억제, 경고·행동 eventSeq 순번, WARN 안 점수 상승·새 수법 → warning |
 | `AgentContractTest` | 다리 응답 예시(contract/*.json)를 그대로 읽는가, 근거·수법별 목록(findings)이 경고에 실리는가 |
+| `UrlChatTest` | 채팅 중복 접수·공통 seq·URL 전용 결과의 점수 보존·URL 실패 시 coverage |
+| `ChatControllerTest` / `ChatPublisherTest` | 토큰 확인·URL 후보·본문 제한·개인채팅 거절·재시도 eventId |
 
 실행기·릴레이는 끄고(`scamshield.roles=none`) 단계를 직접 부른다. lease 만료는 기다리지 않고 `lease_until` 을 과거로 돌린다.
 
@@ -76,8 +121,8 @@ python3 sql/load.py run1 30 5          # 30통화 × 화자 2 × 5발화 (DEV_EN
 | `stt.mode` | `fake` | `rtzr`면 리턴제로 스트리밍. `.env`의 `STT_MODE`로도 켠다 |
 | `stt.rtzr.keywords` | 사기 용어 7개 | 키워드 부스팅 (쉼표 구분, 한글·공백만) |
 | `stt.max-sessions` | 5 | 동시 STT 세션(화자) 상한. 넘으면 업로드 WS 를 1013 으로 닫는다 |
-| `stt.max-sessions-per-ip` | 4 | IP 하나의 동시 STT 세션(넘으면 1008). `STT_MAX_SESSIONS_PER_IP` |
-| `stt.max-tracks-per-call` / `idle-seconds` | 4 / 30 | 통화당 화자 수(넘으면 1008, 같은 trackId 는 교체) / 음성이 안 오면 닫는 시간 |
+| `stt.max-sessions-per-ip` | 5 | IP 하나의 동시 STT 세션(넘으면 1008). `STT_MAX_SESSIONS_PER_IP` |
+| `stt.max-tracks-per-call` / `idle-seconds` | 5 / 30 | 통화당 화자 수(넘으면 1008, 같은 trackId 는 교체) / 음성이 안 오면 닫는 시간 |
 | `access.create-per-minute` | 10 | IP 당 분당 통화 생성 수. 넘으면 429 |
 | `sse.max-per-call` / `max-total` / `timeout-minutes` | 8 / 500 / 30 | SSE 연결 상한·수명 |
 | `web.allowed-origins` | localhost + Discord 확장 | 업로드 WS 허용 Origin. `ALLOWED_ORIGINS` 로 덮어쓴다. 확장은 `chrome-extension://opdocepfbahoocfkahckhnbhdedkibim` |
@@ -105,6 +150,10 @@ node tools/stream_pcm.mjs /tmp/a.pcm           # 통화 만들고 실시간 속�
 ```
 
 마이크로 확인: `http://localhost:8081/` 시험 페이지. 무료 계정은 동시 5채널(= 화자 5명).
+
+웹 통화에서는 각 참가자가 자기 마이크만 올린다. 5명이 모두 분석을 켜면 STT 5채널을 사용한다.
+리턴제로의 동시 채널 한도는 계정 전체에 적용되므로, 무료 계정으로 5인 통화를 분석하는 동안에는
+같은 계정을 쓰는 다른 통화·개발 서버·Discord 확장에서 STT를 함께 사용할 여유가 없다.
 
 ## 아직 없는 것
 

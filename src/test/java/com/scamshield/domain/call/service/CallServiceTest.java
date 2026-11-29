@@ -25,7 +25,7 @@ class CallServiceTest {
     void setUp() {
         callService =
                 new CallService(
-                        new CallRoomRepository(), new CallProperties(4, List.of("stun:example")));
+                        new CallRoomRepository(), new CallProperties(5, List.of("stun:example")));
     }
 
     private JoinResult join(String sessionId, String room) {
@@ -45,28 +45,29 @@ class CallServiceTest {
     }
 
     @Test
-    @DisplayName("4번째 입장자는 먼저 온 3명과 그 세션을 돌려받는다")
-    void join_fourth_returnsThreeOthers() {
+    @DisplayName("5번째 입장자는 먼저 온 4명과 그 세션을 돌려받는다")
+    void join_fifth_returnsFourOthers() {
         JoinResult a = join("s1", "room");
         JoinResult b = join("s2", "room");
         JoinResult c = join("s3", "room");
 
         JoinResult d = join("s4", "room");
+        JoinResult e = join("s5", "room");
 
-        assertThat(d.others())
+        assertThat(e.others())
                 .extracting("id")
-                .containsExactly(a.self().id(), b.self().id(), c.self().id());
-        assertThat(d.otherSessionIds()).containsExactly("s1", "s2", "s3");
+                .containsExactly(a.self().id(), b.self().id(), c.self().id(), d.self().id());
+        assertThat(e.otherSessionIds()).containsExactly("s1", "s2", "s3", "s4");
     }
 
     @Test
-    @DisplayName("정원 4명이 차면 5번째 입장은 ROOM_FULL")
+    @DisplayName("정원 5명이 차면 6번째 입장은 ROOM_FULL")
     void join_roomFull() {
-        for (int i = 1; i <= 4; i++) {
+        for (int i = 1; i <= 5; i++) {
             join("s" + i, "room");
         }
 
-        assertThatThrownBy(() -> join("s5", "room"))
+        assertThatThrownBy(() -> join("s6", "room"))
                 .isInstanceOf(DomainException.class)
                 .extracting("errorCode")
                 .isEqualTo(CallErrorCode.ROOM_FULL);
@@ -142,18 +143,19 @@ class CallServiceTest {
     }
 
     @Test
-    @DisplayName("4명 중 1명이 나가면 남은 3명의 세션을 돌려주고 통화는 이어진다")
-    void leave_oneOfFour_keepsCall() {
+    @DisplayName("5명 중 1명이 나가면 남은 4명의 세션을 돌려주고 새 참가자를 받는다")
+    void leave_oneOfFive_keepsCall() {
         JoinResult a = join("s1", "room");
         join("s2", "room");
         join("s3", "room");
         join("s4", "room");
+        join("s5", "room");
 
         LeaveResult left = callService.leave("s2").orElseThrow();
 
         assertThat(left.callEnded()).isFalse();
-        assertThat(left.remainingSessionIds()).containsExactly("s1", "s3", "s4");
-        assertThat(join("s5", "room").callId()).isEqualTo(a.callId());
+        assertThat(left.remainingSessionIds()).containsExactly("s1", "s3", "s4", "s5");
+        assertThat(join("s6", "room").callId()).isEqualTo(a.callId());
     }
 
     @Test

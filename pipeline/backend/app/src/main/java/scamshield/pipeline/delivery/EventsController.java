@@ -16,7 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * GET /api/analysis/calls/{callId}/events?token=..  (계약 ③ SSE)
- *  - event: utterance | alert | warning | action | analysis_progress | analysis_result
+ *  - event: utterance | chat_received | alert | warning | action | analysis_progress | analysis_result
  *    id: eventSeq (통화 안에서 단조 증가), data: JSON
  *  - 재접속하면 Last-Event-ID(헤더, 또는 ?lastEventId=) 다음부터 outbox 에서 재생한다
  *  - 등록을 먼저 하고 재생하므로 사이에 생긴 이벤트가 두 번 갈 수 있다 → 클라이언트는 id 로 거른다

@@ -68,8 +68,8 @@ scamshield:
   stt:
     mode: ${STT_MODE:fake}       # fake | rtzr
     max-sessions: ${STT_MAX_SESSIONS:5}  # 동시 STT 세션(= 화자) 상한. 리턴제로 무료 계정은 동시 5채널
-    max-sessions-per-ip: ${STT_MAX_SESSIONS_PER_IP:4}  # IP 하나의 동시 STT 세션. 넘으면 1008
-    max-tracks-per-call: 4       # 통화 하나(토큰 하나)가 열 수 있는 화자 수. 같은 trackId 재연결은 교체
+    max-sessions-per-ip: ${STT_MAX_SESSIONS_PER_IP:5}  # 같은 IP의 5인 통화도 허용. 넘으면 1008
+    max-tracks-per-call: 5       # 통화 하나가 열 수 있는 화자 수. 같은 trackId 재연결은 교체
     idle-seconds: 30             # 음성 프레임이 이만큼 안 오면 업로드 연결을 닫는다
     fake:
       bytes-per-utterance: 96000 # 16kHz·16bit·mono 3초 분량마다 대본 한 줄
@@ -85,7 +85,7 @@ scamshield:
   sse:
     heartbeat-seconds: 15
     timeout-minutes: 30          # 이후 닫히고 EventSource 가 Last-Event-ID 로 다시 붙는다
-    # 통화당 SSE 연결. 넘으면 가장 오래된 연결을 닫는다. 방 참가자(최대 4)가 모두 같은 통화를 구독하므로
+    # 통화당 SSE 연결. 넘으면 가장 오래된 연결을 닫는다. 방 참가자(최대 5)가 모두 같은 통화를 구독하므로
     # 정원보다 넉넉히(탭 두 개·재연결 겹침). 3 이면 4명째가 붙을 때마다 서로 끊어 "재연결 중"이 번갈아 뜬다
     max-per-call: 8
     max-total: 500               # 이 인스턴스 전체

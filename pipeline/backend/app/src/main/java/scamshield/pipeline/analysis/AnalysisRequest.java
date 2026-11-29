@@ -1,6 +1,7 @@
 package scamshield.pipeline.analysis;
 
 import tools.jackson.databind.JsonNode;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 
 /**
@@ -21,6 +22,19 @@ public record AnalysisRequest(
         JsonNode state,
         long stateVersion) {
 
-    /** kind = SPEECH(발화) | INPUT(사용자 입력). INPUT 이면 inputType 이 붙는다. */
-    public record Turn(long seq, String kind, String trackId, String text, String inputType) {}
+    /** kind = SPEECH | INPUT | CHAT. CHAT의 messageId는 원래 WebRTC 채팅 ID다. */
+    public record Turn(long seq, String kind, String trackId, String text, String inputType, String messageId) {
+        public Turn(long seq, String kind, String trackId, String text, String inputType) {
+            this(seq, kind, trackId, text, inputType, null);
+        }
+    }
+
+    public record Chat(String id, long seq, String text) {}
+
+    /** Agent IDs are namespaced by sender; seq is shared with STT and issued by the server. */
+    @JsonProperty("chat")
+    public List<Chat> chat() {
+        return turns.stream().filter(t -> "CHAT".equals(t.kind()))
+                .map(t -> new Chat(t.trackId() + ":" + t.messageId(), t.seq(), t.text())).toList();
+    }
 }

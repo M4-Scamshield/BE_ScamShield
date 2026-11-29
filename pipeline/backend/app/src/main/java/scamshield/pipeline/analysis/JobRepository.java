@@ -114,11 +114,15 @@ public class JobRepository {
     /** AI 요청 만들기: 원래 seq를 유지한 전체 이전 대화 + 이번 구간 + 최신 Agent 상태. */
     public AnalysisRequest snapshot(Lease l) {
         List<AnalysisRequest.Turn> rows = new ArrayList<>(db.query("""
-                select seq, 'SPEECH', track_id, text, null from utterance
+                select seq, 'SPEECH', track_id, text, null, null from utterance
                 where call_id = ? and seq <= ? order by seq""",
                 (rs, i) -> turn(rs), l.callId(), l.coveredTo()));
         rows.addAll(db.query("""
-                select seq, 'INPUT', 'USER', value, input_type from user_input
+                select seq, 'INPUT', 'USER', value, input_type, null from user_input
+                where call_id = ? and seq <= ? order by seq""",
+                (rs, i) -> turn(rs), l.callId(), l.coveredTo()));
+        rows.addAll(db.query("""
+                select seq, 'CHAT', sender_id, text, null, message_id from chat_input
                 where call_id = ? and seq <= ? order by seq""",
                 (rs, i) -> turn(rs), l.callId(), l.coveredTo()));
         rows.sort(Comparator.comparingLong(AnalysisRequest.Turn::seq));
@@ -133,7 +137,7 @@ public class JobRepository {
     }
 
     private static AnalysisRequest.Turn turn(java.sql.ResultSet rs) throws java.sql.SQLException {
-        return new AnalysisRequest.Turn(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5));
+        return new AnalysisRequest.Turn(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6));
     }
 
     private JsonNode readTree(String s) {
