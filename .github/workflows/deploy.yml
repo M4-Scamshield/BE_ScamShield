@@ -1,8 +1,9 @@
-# 운영 배포 (https://boostad.site). dev 에 push(= PR 머지)되면 테스트 → 바뀐 서비스만 다시 빌드해 띄운다.
+# 운영 배포 (https://boostad.site). dev 에 push(= PR 머지)되면 테스트 → 바뀐 서비스만 다시 빌드한다.
 # 운영 서버 2대에 각각 self-hosted 러너가 있다 (서버 구성: pipeline/infra/deploy/aws/README.md).
 #   scamshield-app   : api(pipeline/backend/app) · signal(루트 시그널링 BE)
 #   scamshield-kafka : bridge(pipeline/backend/agent-bridge + scam-agent main)
 # 러너는 코드를 따로 받지 않고 서버의 ~/src clone 을 fast-forward 한 뒤 docker compose 로 다시 띄운다.
+# api와 bridge의 .env는 GitHub Actions production 시크릿에서 생성한다.
 # PR 로는 절대 돌지 않는다(공개 레포라 PR 코드가 운영 서버에서 돌면 안 된다).
 #   서버 쪽 문지기도 있다: 러너 job-started hook(~/runner-guard.sh)이 "dev 의 deploy.yml + push/수동 실행"이 아니면 거부.
 # 운영 로그는 공개 Actions 로그에 찍지 않는다(통화 정보가 섞일 수 있음).
@@ -35,65 +36,103 @@ jobs:
     name: app 서버 (api · signal)
     needs: test
     runs-on: [self-hosted, scamshield-app]
+    environment: production
     timeout-minutes: 30
     env:
       ALL: ${{ inputs.all || false }}
     steps:
+      - name: 운영 환경변수 적용
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          STT_MODE: ${{ secrets.STT_MODE }}
+          RTZR_CLIENT_ID: ${{ secrets.RTZR_CLIENT_ID }}
+          RTZR_CLIENT_SECRET: ${{ secrets.RTZR_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          repo="$HOME/src/BE_ScamShield"
+          git -C "$repo" fetch --quiet origin dev
+          cd ~/deploy
+          # 시크릿이 비어 있으면 checkout을 갱신하기 전에 실패한다.
+          git -C "$repo" show "$GITHUB_SHA:.github/scripts/write-compose-env.py" |
+            python3 - .env DB_HOST DB_PASSWORD STT_MODE RTZR_CLIENT_ID RTZR_CLIENT_SECRET
       - name: 코드 갱신
         id: src
         run: |
           set -euo pipefail
           cd ~/src/BE_ScamShield
           old=$(git rev-parse HEAD)
-          git fetch --quiet origin dev
           git merge --ff-only --quiet "$GITHUB_SHA"
           changed=$(git diff --name-only "$old" HEAD)
           svcs=""
           if [ "$ALL" = true ] || grep -qE '^pipeline/backend/app/' <<<"$changed"; then svcs="$svcs api"; fi
           if [ "$ALL" = true ] || grep -qE '^(src/|gradle/|build\.gradle$|settings\.gradle$|gradlew$)' <<<"$changed"; then svcs="$svcs signal"; fi
           echo "이전 $old → 지금 $(git rev-parse HEAD), 다시 띄울 것:${svcs:- 없음}"
-          echo "old=$old" >> "$GITHUB_OUTPUT"
-          echo "svcs=$svcs" >> "$GITHUB_OUTPUT"
-      - name: 빌드 · 재시작
-        if: steps.src.outputs.svcs != ''
+          printf 'old=%s\nsvcs=%s\n' "$old" "$svcs" >> "$GITHUB_OUTPUT"
+      - name: 빌드 · 설정 반영
+        env:
+          REBUILD_SERVICES: ${{ steps.src.outputs.svcs }}
         run: |
           set -euo pipefail
           cd ~/deploy
-          docker compose up -d --build ${{ steps.src.outputs.svcs }}
+          read -r -a rebuild <<< "$REBUILD_SERVICES"
+          if (("${#rebuild[@]}")); then docker compose up -d --build "${rebuild[@]}"; fi
+          if [[ " $REBUILD_SERVICES " != *" api "* ]]; then docker compose up -d api; fi
       - name: 살아났는지 확인
-        if: steps.src.outputs.svcs != ''
+        env:
+          REBUILD_SERVICES: ${{ steps.src.outputs.svcs }}
+          OLD_SHA: ${{ steps.src.outputs.old }}
         run: |
           set -euo pipefail
           cd ~/deploy
           # api·signal 은 밖에 포트가 없어 caddy 컨테이너 안에서 찌른다
           check() { docker compose exec -T caddy wget -qO- "$1" >/dev/null 2>&1; }
-          for s in ${{ steps.src.outputs.svcs }}; do
+          services=(api)
+          if [[ " $REBUILD_SERVICES " = *" signal "* ]]; then services+=(signal); fi
+          for s in "${services[@]}"; do
             case $s in
               api)    url=http://api:8082/actuator/health ;;
               signal) url=http://signal:8080/api/calls/config ;;
             esac
             for _ in $(seq 1 60); do check "$url" && { echo "$s OK"; continue 2; }; sleep 3; done
-            echo "::error::$s 가 3분 안에 응답하지 않는다. 되돌리기: cd ~/src/BE_ScamShield && git reset --hard ${{ steps.src.outputs.old }} && cd ~/deploy && docker compose up -d --build $s"
+            echo "::error::$s 가 3분 안에 응답하지 않는다. 코드 되돌리기: cd ~/src/BE_ScamShield && git reset --hard $OLD_SHA && cd ~/deploy && docker compose up -d --build $s"
             echo "로그는 공개 레포 Actions 에 남기지 않는다 → 서버에서: cd ~/deploy && docker compose logs --tail 80 $s"
             exit 1
           done
-          docker image prune -f >/dev/null
+          if [[ -n "$REBUILD_SERVICES" ]]; then docker image prune -f >/dev/null; fi
 
   bridge:
     name: kafka 서버 (AI 다리)
     needs: test
     runs-on: [self-hosted, scamshield-kafka]
+    environment: production
     timeout-minutes: 20
     env:
       ALL: ${{ inputs.all || false }}
     steps:
+      - name: 운영 환경변수 적용
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+          GEMINI_TIMEOUT_SECONDS: ${{ secrets.GEMINI_TIMEOUT_SECONDS }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          TYPESAFE_BASE_URL: ${{ secrets.TYPESAFE_BASE_URL }}
+          TYPESAFE_DEFAULT_MODEL: ${{ secrets.TYPESAFE_DEFAULT_MODEL }}
+        run: |
+          set -euo pipefail
+          repo="$HOME/src/BE_ScamShield"
+          git -C "$repo" fetch --quiet origin dev
+          cd ~/bridge
+          git -C "$repo" show "$GITHUB_SHA:.github/scripts/write-compose-env.py" |
+            python3 - .env ANTHROPIC_API_KEY GEMINI_API_KEY GEMINI_MODEL GEMINI_TIMEOUT_SECONDS \
+            TYPESAFE_API_KEY TYPESAFE_BASE_URL TYPESAFE_DEFAULT_MODEL
       - name: 코드 갱신
         id: src
         run: |
           set -euo pipefail
           cd ~/src/BE_ScamShield
           old=$(git rev-parse HEAD)
-          git fetch --quiet origin dev
           git merge --ff-only --quiet "$GITHUB_SHA"
           changed=$(git diff --name-only "$old" HEAD)
           cd ~/src/scam-agent
@@ -102,25 +141,33 @@ jobs:
           go=false
           if [ "$ALL" = true ] || grep -qE '^pipeline/backend/agent-bridge/' <<<"$changed" || [ "$old_agent" != "$(git rev-parse HEAD)" ]; then go=true; fi
           echo "BE $old → $(git -C ~/src/BE_ScamShield rev-parse HEAD), scam-agent $old_agent → $(git rev-parse HEAD), 다시 띄움: $go"
-          echo "old=$old" >> "$GITHUB_OUTPUT"
-          echo "old_agent=$old_agent" >> "$GITHUB_OUTPUT"
-          echo "go=$go" >> "$GITHUB_OUTPUT"
-      - name: 빌드 · 재시작
-        if: steps.src.outputs.go == 'true'
+          printf 'old=%s\nold_agent=%s\ngo=%s\n' "$old" "$old_agent" "$go" >> "$GITHUB_OUTPUT"
+      - name: 빌드 · 설정 반영
+        env:
+          REBUILD: ${{ steps.src.outputs.go }}
         run: |
           set -euo pipefail
           cd ~/bridge
-          docker compose up -d --build bridge
+          options=()
+          if [[ "$REBUILD" = true ]]; then options+=(--build); fi
+          docker compose up -d "${options[@]}" bridge
       - name: 살아났는지 확인
-        if: steps.src.outputs.go == 'true'
+        env:
+          REBUILD: ${{ steps.src.outputs.go }}
+          OLD_SHA: ${{ steps.src.outputs.old }}
+          OLD_AGENT_SHA: ${{ steps.src.outputs.old_agent }}
         run: |
           set -euo pipefail
           # 빈 요청엔 400 을 돌려준다 = 떠 있다 (agent·키는 부르지 않는다)
           for _ in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://localhost:9000/analyze || true)
-            [ "$code" = 400 ] && { echo "bridge OK"; docker image prune -f >/dev/null; exit 0; }
+            if [[ "$code" = 400 ]]; then
+              echo "bridge OK"
+              if [[ "$REBUILD" = true ]]; then docker image prune -f >/dev/null; fi
+              exit 0
+            fi
             sleep 3
           done
-          echo "::error::다리가 2분 안에 응답하지 않는다. 되돌리기: git -C ~/src/BE_ScamShield reset --hard ${{ steps.src.outputs.old }}; git -C ~/src/scam-agent reset --hard ${{ steps.src.outputs.old_agent }}; cd ~/bridge && docker compose up -d --build bridge"
+          echo "::error::다리가 2분 안에 응답하지 않는다. 코드 되돌리기: git -C ~/src/BE_ScamShield reset --hard $OLD_SHA; git -C ~/src/scam-agent reset --hard $OLD_AGENT_SHA; cd ~/bridge && docker compose up -d --build bridge"
           echo "로그는 공개 레포 Actions 에 남기지 않는다 → 서버에서: cd ~/bridge && docker compose logs --tail 80 bridge"
           exit 1
