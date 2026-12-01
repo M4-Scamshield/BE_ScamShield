@@ -68,7 +68,8 @@
             "is_mock": true
           }
         }
-      }
+      },
+      "lookup_cache": {}
     }
   }
 }
