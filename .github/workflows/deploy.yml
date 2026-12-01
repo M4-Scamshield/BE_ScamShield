@@ -116,6 +116,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
           GEMINI_TIMEOUT_SECONDS: ${{ secrets.GEMINI_TIMEOUT_SECONDS }}
+          GOOGLE_SAFE_BROWSING_API_KEY: ${{ secrets.GOOGLE_SAFE_BROWSING_API_KEY }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_BASE_URL: ${{ secrets.TYPESAFE_BASE_URL }}
           TYPESAFE_DEFAULT_MODEL: ${{ secrets.TYPESAFE_DEFAULT_MODEL }}
@@ -126,7 +127,7 @@ jobs:
           cd ~/bridge
           git -C "$repo" show "$GITHUB_SHA:.github/scripts/write-compose-env.py" |
             python3 - .env ANTHROPIC_API_KEY GEMINI_API_KEY GEMINI_MODEL GEMINI_TIMEOUT_SECONDS \
-            TYPESAFE_API_KEY TYPESAFE_BASE_URL TYPESAFE_DEFAULT_MODEL
+            GOOGLE_SAFE_BROWSING_API_KEY TYPESAFE_API_KEY TYPESAFE_BASE_URL TYPESAFE_DEFAULT_MODEL
       - name: 코드 갱신
         id: src
         run: |
