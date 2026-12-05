@@ -45,6 +45,8 @@ class AgentContractTest extends PipelineTestSupport {
         assertEquals(r.reason(), f1.reason());
         assertEquals(List.of(3L, 4L), f1.evidenceSeqs());
         assertEquals(3, r.newState().get("transcript").size());
+        assertEquals(6, r.trace().size(), "판단 기록은 상태 F1~F6 한 줄씩");
+        assertEquals("risky", r.trace().get(0).get("current").asString());
     }
 
     @Test
@@ -109,5 +111,27 @@ class AgentContractTest extends PipelineTestSupport {
         assertEquals(2, alert.get("findings").size(), "수법별 목록도 경고에 실린다");
         assertEquals("F6", alert.get("findings").get(0).get("code").asString());
         assertEquals("서울중앙지검이라며 수사기관을 내세움", alert.get("findings").get(0).get("reason").asString());
+    }
+
+    @Test
+    @DisplayName("판단 기록(trace)은 결과에 저장되고 analysis_result 이벤트에 실린다")
+    void traceIsStoredAndDelivered() throws Exception {
+        accept(CALL, 1, "서울중앙지검입니다");
+        AnalysisResponse yes = read("response_yes.json");
+        apply(lease(), yes);
+
+        JsonNode stored = json.readTree(db.queryForObject("select trace from analysis_result", String.class));
+        assertEquals(yes.trace(), stored);
+        JsonNode event = json.readTree(db.queryForObject(
+                "select payload from outbox where event_type = 'analysis_result'", String.class));
+        assertEquals(stored, event.get("trace"));
+    }
+
+    @Test
+    @DisplayName("판단 기록이 없는 예전 응답도 그대로 처리한다")
+    void missingTraceIsNull() throws Exception {
+        accept(CALL, 1, "저녁 뭐 먹을까");
+        apply(lease(), new AnalysisResponse(12, AnalysisResponse.OBSERVE, null, null, List.of(), null));
+        assertNull(db.queryForObject("select trace from analysis_result", String.class));
     }
 }
