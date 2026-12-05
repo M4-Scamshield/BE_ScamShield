@@ -12,6 +12,7 @@ import java.util.List;
  * call_analyzed=false인 URL 전용 결과는 기존 통화 점수를 갱신하지 않는다.
  * url_analyses는 메시지·발신자 ID와 seq로 원래 채팅에 연결한다. Mock 여부도 보존한다.
  * context_seqs는 직접 위험 근거와 구분되는 보조 맥락이다.
+ * trace = 상태(F1~F6)별 판단 기록(Jev 감지·Haiku 호출 이유·보정 전후 판단·점수 칸). 해석하지 않고 저장·전달만 한다.
  * newState 는 실패 내역을 포함해 다음 호출에 그대로 돌려줄 상태. null 이면 상태를 바꾸지 않는다.
  * 응답 예시는 backend/agent-bridge/contract/*.json (AgentContractTest 가 이 record 로 읽는다).
  */
@@ -28,7 +29,8 @@ public record AnalysisResponse(
         List<Failure> failures,
         @JsonProperty("context_seqs") List<Long> contextSeqs,
         @JsonProperty("url_analyses") List<UrlAnalysis> urlAnalyses,
-        @JsonProperty("call_analyzed") Boolean callAnalyzed) {
+        @JsonProperty("call_analyzed") Boolean callAnalyzed,
+        JsonNode trace) {
 
     public static final String OBSERVE = "OBSERVE";
     public static final String ACQUIRE = "ACQUIRE";
@@ -52,6 +54,14 @@ public record AnalysisResponse(
     }
 
     public boolean completed() { return "completed".equals(analysisStatus); }
+
+    public AnalysisResponse(Integer score, String action, String message, String reason, List<Long> evidenceSeqs,
+                            List<Finding> findings, JsonNode newState, String status, String analysisStatus,
+                            List<Failure> failures, List<Long> contextSeqs, List<UrlAnalysis> urlAnalyses,
+                            Boolean callAnalyzed) {
+        this(score, action, message, reason, evidenceSeqs, findings, newState, status, analysisStatus,
+                failures, contextSeqs, urlAnalyses, callAnalyzed, null);
+    }
 
     public AnalysisResponse(Integer score, String action, String message, String reason, List<Long> evidenceSeqs,
                             List<Finding> findings, JsonNode newState, String status, String analysisStatus,

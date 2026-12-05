@@ -37,6 +37,10 @@ class Outcome:
     analysis_status: str = "completed"
     failures: list = field(default_factory=list)
     context_seqs: list[int] = field(default_factory=list)
+    states: dict = field(default_factory=dict)
+    state_analyses: list = field(default_factory=list)
+    routing: dict = field(default_factory=dict)
+    points: dict = field(default_factory=dict)
 
 
 def count(history, new_lines, state):
@@ -333,3 +337,57 @@ def test_http_progress_is_flushed_before_analysis_finishes():
         http.shutdown()
         http.server_close()
         thread.join(5)
+
+
+def jev(*yes):
+    return {code: {"verdict": "Yes" if code in yes else "No", "probability": 0.9 if code in yes else 0.1}
+            for code in ("F1", "F2", "F3", "F4", "F5", "F6")}
+
+
+def test_trace_explains_each_state_from_jev_to_points():
+    """점수가 오르지 않은 이유를 상태별로: Jev 감지 → Haiku를 부른 이유 → 보정 전후 판단 → 현재 점수 칸."""
+    state = {"handled": {
+        "F1": handled("risky", 10.0, [1]),
+        "F4": handled("uncertain", 20.0, [2]),
+        "F6": handled("within_normal", 20.0, [2]),
+    }, "failures": {"F2": {"stage": "llm", "code": "TIMEOUT", "state": "F2", "attempts": 4, "seqs": [2]}}}
+    analyses = [
+        {"state": "F4", "judgment": "uncertain", "model_judgment": "uncertain", "corrections": [],
+         "reason": "처벌 언급, 시간 압박 없음", "response": "", "actions": [],
+         "tools": [], "evidence_seqs": [2], "context_seqs": [1]},
+        {"state": "F6", "judgment": "risky", "model_judgment": "within_normal", "corrections": ["tool_flagged"],
+         "reason": "기관 소개", "response": "", "actions": [],
+         "tools": [{"name": "lookup_phone", "status": "flagged", "evidence_lines": [2]}],
+         "evidence_seqs": [2], "context_seqs": []},
+    ]
+    out = Outcome("위험", 60, "m", "r", [1], state=state, states=jev("F1", "F2", "F3", "F4", "F6"),
+                  state_analyses=analyses, failures=[state["failures"]["F2"]],
+                  routing={"F1": "already_risky", "F2": "judged", "F3": "held", "F4": "judged", "F5": "not_detected",
+                           "F6": "judged"},
+                  points={"F1": 40, "F4": 20, "F6": 0})
+    trace = server.Bridge(fixed(out)).analyze(request([speech(2, "p2", "검찰입니다")]))[1]["trace"]
+    assert [row["code"] for row in trace] == ["F1", "F3", "F2", "F5", "F4", "F6"]
+    rows = {row["code"]: row for row in trace}
+    assert rows["F1"] == {"code": "F1", "name": "자산 넘기기", "jev": {"verdict": "Yes", "probability": 0.9},
+                          "route": "already_risky", "judgment": None, "modelJudgment": None, "corrections": [],
+                          "reason": None, "tools": [], "evidenceSeqs": [], "context_seqs": [],
+                          "current": "risky", "points": 40, "failure": None}
+    assert rows["F3"]["route"] == "held" and rows["F3"]["current"] is None and rows["F3"]["points"] is None
+    assert rows["F5"]["jev"] == {"verdict": "No", "probability": 0.1} and rows["F5"]["route"] == "not_detected"
+    assert rows["F2"]["failure"] == {"stage": "llm", "code": "TIMEOUT", "attempts": 4}
+    assert (rows["F4"]["judgment"], rows["F4"]["reason"], rows["F4"]["evidenceSeqs"], rows["F4"]["context_seqs"]) == (
+        "uncertain", "처벌 언급, 시간 압박 없음", [2], [1])
+    # 보정 전 Haiku 판단과 보정 이유. 조회 도구는 이름과 결과 상태만 남긴다(입력값·줄 번호 없이).
+    assert (rows["F6"]["modelJudgment"], rows["F6"]["judgment"], rows["F6"]["corrections"]) == (
+        "within_normal", "risky", ["tool_flagged"])
+    assert rows["F6"]["tools"] == [{"name": "lookup_phone", "status": "flagged"}]
+
+
+def test_trace_without_jev_marks_detection_unknown():
+    """감지 실패면 Jev·라우팅은 비어 있다(None). 예전 agent 처럼 routing·points 가 없어도 깨지지 않는다."""
+    failure = {"stage": "jev", "code": "TIMEOUT", "state": None, "attempts": 4, "seqs": [1]}
+    out = Outcome(None, None, analysis_status="failed", failures=[failure])
+    del out.routing, out.points
+    trace = server.Bridge(fixed(out)).analyze(request([speech(1, "p1", "네")]))[1]["trace"]
+    assert len(trace) == 6
+    assert all(row["jev"] is None and row["route"] is None and row["failure"] is None for row in trace)
