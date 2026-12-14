@@ -55,6 +55,9 @@ scamshield:
     lease-seconds: 210
     max-attempts: 1
     recover-interval-ms: 2000
+  retention:
+    days: 365                    # 개인정보 보유 기간. 통화의 마지막 이용 후 이만큼 지나면 대본·채팅·분석 결과를 지운다
+    interval-ms: 3600000         # 만료 통화 검사 주기 (1시간)
   agent:
     mode: fake                   # fake | http
     url: http://localhost:9000/analyze
