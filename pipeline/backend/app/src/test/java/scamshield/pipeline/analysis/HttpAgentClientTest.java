@@ -152,7 +152,7 @@ class HttpAgentClientTest {
     }
 
     @Test
-    void readsNumberLookupResultsSeparatelyFromCallScore() throws Exception {
+    void readsNumberLookupResultsWithRaisedCallScore() throws Exception {
         String result = contract("response_lookup_chat.json");
         server.createContext("/analyze", exchange -> {
             exchange.getResponseHeaders().add("Content-Type", "application/json");
@@ -165,8 +165,10 @@ class HttpAgentClientTest {
                 List.of(new AnalysisRequest.Turn(1, "CHAT", "p2", "111-222-3333-4444 010-0000-1111", null, "m1")), null, 0);
         var response = client(5000).analyze(req);
         assertTrue(response.completed());
-        assertFalse(response.callAnalyzed());
-        assertNull(response.score());
+        // 위험 계좌(F1)·전화번호(F3)는 에이전트가 통화 상태에 넣어 점수로 온다.
+        assertTrue(response.callAnalyzed());
+        assertEquals(80, response.score());
+        assertEquals(AnalysisResponse.WARN, response.action());
         assertEquals(List.of("account", "phone"), response.lookupAnalyses().stream().map(l -> l.type()).toList());
         var account = response.lookupAnalyses().getFirst();
         assertEquals("m1", account.messageId());
