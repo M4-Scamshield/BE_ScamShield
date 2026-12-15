@@ -1,0 +1,103 @@
+{
+  "status": null,
+  "score": null,
+  "action": null,
+  "message": null,
+  "reason": null,
+  "evidenceSeqs": [],
+  "context_seqs": [],
+  "findings": [],
+  "analysis_status": "completed",
+  "failures": [],
+  "call_analyzed": false,
+  "url_analyses": [],
+  "lookup_analyses": [
+    {
+      "messageId": "m1",
+      "senderId": "p2",
+      "seq": 1,
+      "type": "account",
+      "value": "11122233334444",
+      "judgment": "risky",
+      "reason": "사기 신고 이력이 있는 계좌입니다.",
+      "tool": {
+        "status": "flagged",
+        "detail": "사기 신고 이력이 있는 계좌입니다.",
+        "is_mock": true
+      }
+    },
+    {
+      "messageId": "m1",
+      "senderId": "p2",
+      "seq": 1,
+      "type": "phone",
+      "value": "01000001111",
+      "judgment": "risky",
+      "reason": "사기 신고 이력이 있는 전화번호입니다.",
+      "tool": {
+        "status": "flagged",
+        "detail": "사기 신고 이력이 있는 전화번호입니다.",
+        "is_mock": true
+      }
+    }
+  ],
+  "newState": {
+    "transcript": [],
+    "agent": {
+      "handled": {},
+      "call_context": {
+        "purpose": "",
+        "claimed_identity": ""
+      },
+      "seen": [],
+      "held": {},
+      "line_refs": [],
+      "failures": {}
+    },
+    "supervisor": {
+      "call_state": {
+        "handled": {},
+        "call_context": {
+          "purpose": "",
+          "claimed_identity": ""
+        },
+        "seen": [],
+        "held": {},
+        "line_refs": [],
+        "failures": {}
+      },
+      "chat_receipts": {
+        "p2:m1": {
+          "fingerprint": "4f6129edf5ebad5e300604b2973f0758e9de1a2667329c6132549641314e7f9d",
+          "call_done": true,
+          "urls_done": true
+        }
+      },
+      "url_cache": {},
+      "lookup_cache": {
+        "account:11122233334444": {
+          "type": "account",
+          "value": "11122233334444",
+          "judgment": "risky",
+          "reason": "사기 신고 이력이 있는 계좌입니다.",
+          "tool": {
+            "status": "flagged",
+            "detail": "사기 신고 이력이 있는 계좌입니다.",
+            "is_mock": true
+          }
+        },
+        "phone:01000001111": {
+          "type": "phone",
+          "value": "01000001111",
+          "judgment": "risky",
+          "reason": "사기 신고 이력이 있는 전화번호입니다.",
+          "tool": {
+            "status": "flagged",
+            "detail": "사기 신고 이력이 있는 전화번호입니다.",
+            "is_mock": true
+          }
+        }
+      }
+    }
+  }
+}

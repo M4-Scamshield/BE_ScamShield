@@ -37,7 +37,7 @@ curl -H "$A" localhost:8081/api/analysis/calls/$C                              #
 curl -N -H "$A" -H 'Last-Event-ID: 1' localhost:8081/api/analysis/calls/$C/events  # 2번부터 재생
 ```
 
-## URL 포함 전체채팅 수신 계약
+## 전체채팅 수신 계약
 
 `POST /api/analysis/calls/{callId}/chats`에 통화 토큰(`Authorization: Bearer ...`)과 아래 JSON을 보낸다.
 프론트 연동 시에는 발신자가 전체채팅 한 건당 한 번 제출하고, 재시도할 때도 같은 `messageId`를 사용한다.
@@ -48,8 +48,8 @@ curl -N -H "$A" -H 'Last-Event-ID: 1' localhost:8081/api/analysis/calls/$C/event
 ```
 
 - `messageId`, `senderId`: 영문·숫자·`_`·`-`, 1~64자. `text`: 공백이 아닌 1~2,000자 원문.
-- URL 후보는 HTTP(S), `www.`, 일반 도메인 주소를 받는다. 계정 정보가 포함된 URL·이메일은 제외한다.
-- URL이 있으면 Kafka 확인 후 `202 {eventId, messageId}`, URL이 없으면 큐에 넣지 않고 `204`.
+- 모든 전체채팅을 에이전트로 보낸다. Kafka 확인 후 `202 {eventId, messageId}`다.
+  URL·계좌·전화번호 추출과 통화 분석 여부(Jev 라우팅)는 에이전트가 정한다.
   잘못된 형식은 `400`, 유효한 통화 토큰이 없으면 `401`이다.
 - `(callId, senderId, messageId)`가 같으면 같은 eventId다. 소비 단계에서 한 번만 저장·작업 생성한다.
   같은 ID의 원문은 불변으로 취급하며 처음 접수한 내용이 유지된다. 수정한 메시지는 새 ID를 사용한다.
@@ -67,17 +67,19 @@ curl -N -H "$A" -H 'Last-Event-ID: 1' localhost:8081/api/analysis/calls/$C/event
 브리지는 `build_supervisor_pipeline`을 사용한다. 음성이 없는 채팅 전용 요청도 처리하며,
 기존 `state.agent` 통화 기억을 Supervisor의 `call_state`로 이어받는다.
 다음 요청에는 `newState` 전체를 전달한다. 서버는 이를 `agent_state`에 저장한다.
-URL 전용으로 처리된 채팅은 통화 history에 임의로 추가하지 않고, 실제 `line_refs` 기준으로 복원한다.
+URL·번호 조회만으로 처리된 채팅은 통화 history에 임의로 추가하지 않고, 실제 `line_refs` 기준으로 복원한다.
 
 접수 이벤트는 `chat_received`, 분석 결과는 기존 `analysis_result` SSE에 보존된다.
 `url_analyses`의 `messageId`·`senderId`·`seq`로 원래 채팅을 찾고 URL별 `judgment`·`reason`·`tool`을 표시할 수 있다.
+계좌·전화번호 조회 결과는 `lookup_analyses`에 같은 형태로 오며 `type`(`account`|`phone`)·`value`(숫자만)가 붙는다.
+조회 결과는 통화 위험 점수에 더하지 않고 따로 표시한다.
 `call_analyzed=false`이면 `score/status/action`은 null이고 기존 통화 위험 점수·경고는 유지된다.
-조회 오류는 `failures`에 `stage=url`, `code=LOOKUP_FAILED`, 해당 seq로 남으며 성공한 STT 구간은 유지된다.
+조회 오류는 `failures`에 `stage=url`(번호는 `stage=lookup`), `code=LOOKUP_FAILED`, 해당 seq로 남으며 성공한 STT 구간은 유지된다.
 SSE 재접속 시 `Last-Event-ID`로 URL 결과도 재생하고, 현재 상태 API는 최신 `analysis_result`를 반환한다.
 
 **현재 에이전트의 조회 도구는 Mock이다.** `risky | unknown | error`만 반환하며 `tool.is_mock=true`를 보존한다.
 `unknown`은 안전 판정이 아니다. 실제 사이트 존재 확인·평판 조회·안전/위험 배지 UI·프론트 자동 제출은 후속 작업이다.
-Java 가짜 분석기(`agent.mode=fake`)는 URL 채팅을 명시적 실패로 처리한다. 로컬 URL 경로 시험은
+Java 가짜 분석기(`agent.mode=fake`)는 채팅을 명시적 실패로 처리한다. 로컬 채팅 경로 시험은
 `agent.mode=http`와 브리지 `--offline`을 사용한다. 키 없이도 실제 Supervisor 연결 계약을 확인할 수 있다.
 
 ## 테스트 명령

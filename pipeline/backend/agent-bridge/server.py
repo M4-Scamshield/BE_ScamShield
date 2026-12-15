@@ -20,7 +20,7 @@ sys.path.insert(0, str(AGENT_DIR))
 
 from scamshield.graph import CallPipeline, build_pipeline  # noqa: E402
 from scamshield.graph import SupervisorPipeline, build_supervisor_pipeline  # noqa: E402
-from scamshield.agents.url_agent import extract_urls  # noqa: E402
+from scamshield.agents.url_agent import extract_numbers, extract_urls  # noqa: E402
 from scamshield.state import AnalysisProgress, NewLine, PipelineError  # noqa: E402
 from scamshield.tactics import POINTS, PRIORITY, STATES  # noqa: E402
 
@@ -150,6 +150,9 @@ class SupervisorBridge:
         }
         analyses = [item.model_dump(mode="json") if hasattr(item, "model_dump") else item for item in outcome.url_analyses]
         by_url = {item["url"]: item for item in analyses}
+        by_number = {(item["type"], item["value"]): item for item in
+                     (i.model_dump(mode="json") if hasattr(i, "model_dump") else i for i in outcome.lookup_analyses)}
+        lookups = []
         results, failures = [], [f.model_dump(mode="json") if hasattr(f, "model_dump") else f for f in outcome.failures]
         for message in chat:
             source = rows[message["seq"]]
@@ -164,8 +167,17 @@ class SupervisorBridge:
                 if result["judgment"] == "error":
                     failures.append({"stage": "url", "code": "LOOKUP_FAILED", "state": None, "attempts": 1,
                                      "seqs": [message["seq"]]})
+            for number in extract_numbers(message["text"]):
+                result = by_number.get((number["type"], number["value"]))
+                if result is None:
+                    continue  # already completed message, suppressed by agent receipts
+                lookups.append({"messageId": client_id, "senderId": sender, "seq": message["seq"], **result})
+                if result["judgment"] == "error":
+                    failures.append({"stage": "lookup", "code": "LOOKUP_FAILED", "state": None, "attempts": 1,
+                                     "seqs": [message["seq"]]})
         body.update({"analysis_status": "failed" if failures else outcome.analysis_status, "failures": failures,
                      "call_analyzed": outcome.call is not None, "url_analyses": results,
+                     "lookup_analyses": lookups,
                      "newState": {"transcript": transcript, "agent": call_state, "supervisor": outcome.state}})
         if on_progress:
             # URL lookup failures belong to the final result too; don't emit completed early.
