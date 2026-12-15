@@ -9,7 +9,7 @@ import server
 from scamshield.graph import build_pipeline, build_supervisor_pipeline, SupervisorPipeline
 from scamshield.agents.call_agent import CallPipeline, OfflineAnalyst, OfflineDetector
 from scamshield.agents.supervisor import OfflineSupervisor
-from scamshield.agents.url_agent import OfflineURLAnalyst
+from scamshield.agents.url_agent import OfflineURLAnalyst, failed_number
 from scamshield.state import URLToolResult
 
 
@@ -120,3 +120,34 @@ def test_failed_speech_is_not_consumed_again_when_url_chat_arrives():
     assert detector.windows[-1][1] == 2
     assert second["analysis_status"] == "failed"
     assert [r["seq"] for r in second["newState"]["agent"]["line_refs"]] == [1, 2, 3]
+
+
+def test_number_only_chat_returns_lookup_with_message_identity_and_no_call_score():
+    code, result = bridge().analyze(request([chat(1, text="111-222-3333-4444 010-0000-1111")]))
+    assert code == 200 and result["analysis_status"] == "completed"
+    assert result["call_analyzed"] is False and result["score"] is None
+    assert result["url_analyses"] == []
+    items = {(i["type"], i["value"]): i for i in result["lookup_analyses"]}
+    assert set(items) == {("account", "11122233334444"), ("phone", "01000001111")}
+    for item in items.values():
+        assert (item["messageId"], item["senderId"], item["seq"]) == ("m1", "p2", 1)
+        assert item["judgment"] == "risky" and item["tool"]["is_mock"] is True
+    fixture = Path(__file__).resolve().parents[1] / "contract/response_lookup_chat.json"
+    assert result == json.loads(fixture.read_text(encoding="utf-8"))
+
+
+def test_plain_chat_is_call_analyzed_without_lookups():
+    code, result = bridge().analyze(request([chat(1, text="지금 바로 송금하세요")]))
+    assert code == 200 and result["call_analyzed"] is True
+    assert result["lookup_analyses"] == [] and result["url_analyses"] == []
+
+
+def test_number_lookup_failure_is_reported_as_failed_lookup():
+    class Analyst(OfflineURLAnalyst):
+        def analyze_number(self, kind, value):
+            return failed_number(kind, value)
+    service = server.SupervisorBridge(SupervisorPipeline(build_pipeline(offline=True), OfflineSupervisor(), Analyst()))
+    _, result = service.analyze(request([chat(1, text="111-222-3333-4444")]))
+    assert result["analysis_status"] == "failed"
+    assert result["lookup_analyses"][0]["judgment"] == "error"
+    assert result["failures"][-1] == {"stage": "lookup", "code": "LOOKUP_FAILED", "state": None, "attempts": 1, "seqs": [1]}

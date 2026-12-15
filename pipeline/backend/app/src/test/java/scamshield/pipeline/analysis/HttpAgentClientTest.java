@@ -150,4 +150,28 @@ class HttpAgentClientTest {
         assertEquals("unknown", response.urlAnalyses().getFirst().judgment());
         assertTrue(response.urlAnalyses().getFirst().tool().path("is_mock").asBoolean());
     }
+
+    @Test
+    void readsNumberLookupResultsSeparatelyFromCallScore() throws Exception {
+        String result = contract("response_lookup_chat.json");
+        server.createContext("/analyze", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            byte[] bytes = result.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var body = exchange.getResponseBody()) { body.write(bytes); }
+        });
+        server.start();
+        var req = new AnalysisRequest("call", 3, 1, 1, 1, List.of(),
+                List.of(new AnalysisRequest.Turn(1, "CHAT", "p2", "111-222-3333-4444 010-0000-1111", null, "m1")), null, 0);
+        var response = client(5000).analyze(req);
+        assertTrue(response.completed());
+        assertFalse(response.callAnalyzed());
+        assertNull(response.score());
+        assertEquals(List.of("account", "phone"), response.lookupAnalyses().stream().map(l -> l.type()).toList());
+        var account = response.lookupAnalyses().getFirst();
+        assertEquals("m1", account.messageId());
+        assertEquals("11122233334444", account.value());
+        assertEquals("risky", account.judgment());
+        assertTrue(account.tool().path("is_mock").asBoolean());
+    }
 }

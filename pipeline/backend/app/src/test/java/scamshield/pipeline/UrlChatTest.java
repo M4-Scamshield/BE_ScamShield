@@ -67,4 +67,25 @@ class UrlChatTest extends PipelineTestSupport {
         assertEquals(1, analyzedTo(CALL));
         assertEquals(1, count("select count(*) from analysis_job where state = 'FAILED'"));
     }
+
+    @Test
+    void lookupOnlyResultIsStoredAndSentWithoutChangingCallRisk() throws Exception {
+        accept(CALL, 1, "송금");
+        runOne();
+        chat("p1", "m1", "111-222-3333-4444");
+        var result = new AnalysisResponse(null, null, null, null, List.of(), List.of(),
+                json.readTree("{\"agent\":{},\"supervisor\":{}}"), null, "completed", List.of(), List.of(),
+                List.of(), List.of(new AnalysisResponse.LookupAnalysis("m1", "p1", 2, "account", "11122233334444",
+                        "risky", "사기 신고 이력이 있는 계좌입니다.", json.readTree("{\"status\":\"flagged\",\"is_mock\":true}"))),
+                false);
+        apply(lease(), result);
+        assertEquals(2, analyzedTo(CALL));
+        assertEquals(90, count("select current_score from call_state where call_id = ?", CALL));
+        assertEquals(1, count("select count(*) from analysis_result where json_length(lookup_analyses) = 1"));
+        String raw = db.queryForObject("select cast(payload as char) from outbox where event_type = 'analysis_result' order by event_seq desc limit 1", String.class);
+        var lookup = json.readTree(raw).path("lookup_analyses").get(0);
+        assertEquals("m1", lookup.path("messageId").asString());
+        assertEquals("account", lookup.path("type").asString());
+        assertEquals("risky", lookup.path("judgment").asString());
+    }
 }

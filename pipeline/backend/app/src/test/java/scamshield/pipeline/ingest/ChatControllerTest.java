@@ -30,19 +30,12 @@ class ChatControllerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"https://example.com", "안내 http://example.com/a?x=1", "www.example.com", "example.com/path"})
-    void acceptsUrlCandidatesWithoutLookingUpSites(String text) {
-        when(publisher.publishChat(anyString(), anyString(), anyString(), anyString())).thenReturn("event");
+    @ValueSource(strings = {"https://example.com", "안녕하세요", "이 계좌로 보내래요 111-222-3333-4444", "010-0000-1111로 전화하래요"})
+    void everyChatEntersTheQueueForAgentAnalysis(String text) {
+        when(publisher.publishChat("call", "p1", "m1", text)).thenReturn("event");
         assertEquals(202, controller.chat("call", new ChatController.ChatRequest("m1", "p1", text), request)
                 .getStatusCode().value());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"안녕하세요", "이메일 user@example.com", "https://", "https://user:password@example.com", "https://example.com:99999"})
-    void ordinaryOrInvalidUrlChatDoesNotEnterTheQueue(String text) {
-        assertEquals(204, controller.chat("call", new ChatController.ChatRequest("m1", "p1", text), request)
-                .getStatusCode().value());
-        verifyNoInteractions(publisher);
+        verify(publisher).publishChat("call", "p1", "m1", text);
     }
 
     @Test
