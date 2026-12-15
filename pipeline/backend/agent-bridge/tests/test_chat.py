@@ -122,10 +122,12 @@ def test_failed_speech_is_not_consumed_again_when_url_chat_arrives():
     assert [r["seq"] for r in second["newState"]["agent"]["line_refs"]] == [1, 2, 3]
 
 
-def test_number_only_chat_returns_lookup_with_message_identity_and_no_call_score():
+def test_risky_number_only_chat_returns_lookup_and_raises_call_score():
     code, result = bridge().analyze(request([chat(1, text="111-222-3333-4444 010-0000-1111")]))
     assert code == 200 and result["analysis_status"] == "completed"
-    assert result["call_analyzed"] is False and result["score"] is None
+    # 위험 계좌(F1)·전화번호(F3)는 통화 상태에 들어가 점수가 된다.
+    assert result["call_analyzed"] is True and result["score"] == 80
+    assert result["action"] == "WARN" and result["evidenceSeqs"] == [1]
     assert result["url_analyses"] == []
     items = {(i["type"], i["value"]): i for i in result["lookup_analyses"]}
     assert set(items) == {("account", "11122233334444"), ("phone", "01000001111")}
@@ -133,7 +135,14 @@ def test_number_only_chat_returns_lookup_with_message_identity_and_no_call_score
         assert (item["messageId"], item["senderId"], item["seq"]) == ("m1", "p2", 1)
         assert item["judgment"] == "risky" and item["tool"]["is_mock"] is True
     fixture = Path(__file__).resolve().parents[1] / "contract/response_lookup_chat.json"
-    assert result == json.loads(fixture.read_text(encoding="utf-8"))
+    # newState에는 판단 시각(judged_at)이 들어가 매번 달라지므로 계약 비교에서 뺀다.
+    assert {k: v for k, v in result.items() if k != "newState"} == json.loads(fixture.read_text(encoding="utf-8"))
+
+
+def test_unknown_number_only_chat_keeps_call_score():
+    code, result = bridge().analyze(request([chat(1, text="02-123-4567")]))
+    assert code == 200 and result["call_analyzed"] is False and result["score"] is None
+    assert [i["judgment"] for i in result["lookup_analyses"]] == ["unknown"]
 
 
 def test_plain_chat_is_call_analyzed_without_lookups():

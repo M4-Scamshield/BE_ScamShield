@@ -72,7 +72,7 @@ URL·번호 조회만으로 처리된 채팅은 통화 history에 임의로 추�
 접수 이벤트는 `chat_received`, 분석 결과는 기존 `analysis_result` SSE에 보존된다.
 `url_analyses`의 `messageId`·`senderId`·`seq`로 원래 채팅을 찾고 URL별 `judgment`·`reason`·`tool`을 표시할 수 있다.
 계좌·전화번호 조회 결과는 `lookup_analyses`에 같은 형태로 오며 `type`(`account`|`phone`)·`value`(숫자만)가 붙는다.
-조회 결과는 통화 위험 점수에 더하지 않고 따로 표시한다.
+조회 결과는 채팅 옆에 따로 표시한다. 결과가 `risky`이면 에이전트가 통화 상태(계좌 F1, 전화번호·URL F3)를 위험으로 올려 `call_analyzed=true`와 다시 계산한 통화 점수·경고가 함께 온다.
 `call_analyzed=false`이면 `score/status/action`은 null이고 기존 통화 위험 점수·경고는 유지된다.
 조회 오류는 `failures`에 `stage=url`(번호는 `stage=lookup`), `code=LOOKUP_FAILED`, 해당 seq로 남으며 성공한 STT 구간은 유지된다.
 SSE 재접속 시 `Last-Event-ID`로 URL 결과도 재생하고, 현재 상태 API는 최신 `analysis_result`를 반환한다.
