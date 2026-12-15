@@ -72,5 +72,6 @@
       },
       "lookup_cache": {}
     }
-  }
+  },
+  "trace": []
 }
