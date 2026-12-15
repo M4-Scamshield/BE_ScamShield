@@ -55,6 +55,41 @@ def findings(agent_state: dict | None) -> list[dict]:
     } for code, h in risky]
 
 
+def _dump(item):
+    return item.model_dump(mode="json") if hasattr(item, "model_dump") else item
+
+
+def trace(outcome) -> list[dict]:
+    """상태별 판단 기록. 점수가 오르지 않은 이유를 Jev 감지 → Haiku 호출 이유 → 보정 전후 판단 → 현재 점수 칸으로 본다.
+    route·points 가 없는 예전 agent 결과면 None 으로 둔다. 원문·조회 값은 넣지 않는다."""
+    states = {code: _dump(d) for code, d in (getattr(outcome, "states", None) or {}).items()}
+    analyses = {a["state"]: a for a in map(_dump, getattr(outcome, "state_analyses", None) or [])}
+    routing = getattr(outcome, "routing", None) or {}
+    points = getattr(outcome, "points", None) or {}
+    handled = (outcome.state or {}).get("handled") or {}
+    failures = {f["state"]: f for f in map(_dump, outcome.failures) if f.get("state")}
+    rows = []
+    for code in PRIORITY:
+        a, f = analyses.get(code) or {}, failures.get(code)
+        rows.append({
+            "code": code,
+            "name": STATES[code][0],
+            "jev": states.get(code),
+            "route": routing.get(code),
+            "judgment": a.get("judgment"),
+            "modelJudgment": a.get("model_judgment"),
+            "corrections": list(a.get("corrections") or []),
+            "reason": a.get("reason") or None,
+            "tools": [{"name": t["name"], "status": t["status"]} for t in a.get("tools") or []],
+            "evidenceSeqs": sorted(a.get("evidence_seqs") or []),
+            "context_seqs": sorted(a.get("context_seqs") or []),
+            "current": (handled.get(code) or {}).get("judgment"),
+            "points": points.get(code),
+            "failure": {"stage": f["stage"], "code": f["code"], "attempts": f["attempts"]} if f else None,
+        })
+    return rows
+
+
 def to_response(outcome) -> dict:
     """agent 결과 → 계약 ② 응답. newState 는 호출한 쪽이 채운다."""
     warn = outcome.status == "위험"
@@ -69,6 +104,7 @@ def to_response(outcome) -> dict:
         "reason": outcome.reason,
         "evidenceSeqs": list(outcome.evidence_seqs),
         "findings": findings(outcome.state),
+        "trace": trace(outcome),
     }
 
 
@@ -146,7 +182,7 @@ class SupervisorBridge:
         transcript = [line.text for line in history] + [line["text"] for line in appended]
         body = to_response(outcome.call) if outcome.call is not None else {
             "status": None, "score": None, "action": None, "message": None, "reason": None,
-            "evidenceSeqs": [], "context_seqs": [], "findings": [],
+            "evidenceSeqs": [], "context_seqs": [], "findings": [], "trace": [],
         }
         analyses = [item.model_dump(mode="json") if hasattr(item, "model_dump") else item for item in outcome.url_analyses]
         by_url = {item["url"]: item for item in analyses}

@@ -175,7 +175,7 @@ BE는 진행·결과를 기존 outbox에 저장하므로 SSE 재접속 시 `Last
 | SSE 이벤트 | 주요 필드 |
 |---|---|
 | `analysis_progress` | `eventSeq`, `callId`, `jobId`, `attempt`, `stateVersion`, `coveredFrom`, `coveredTo`, `progress` |
-| `analysis_result` | 같은 식별 필드와 `analysis_status`, nullable `status`·`score`·`action`, `failures`, `successfulSeqs`, `failedSeqs`, `analyzedTo`, `adoptedCurrent`, `stateApplied`, `context_seqs`, `evidenceSeqs`, `findings` |
+| `analysis_result` | 같은 식별 필드와 `analysis_status`, nullable `status`·`score`·`action`, `failures`, `successfulSeqs`, `failedSeqs`, `analyzedTo`, `adoptedCurrent`, `stateApplied`, `context_seqs`, `evidenceSeqs`, `findings`, `trace`(상태 F1~F6별 Jev 감지·Haiku 호출 이유·보정 전후 판단·점수 칸. 브리지가 만들고 서버는 해석 없이 `analysis_result.trace`에 저장·전달, 없으면 null) |
 
 `progress`는 에이전트 이벤트 원본이다. `status`는 `analyzing|completed|failed`, `stage`는 `pipeline|jev|llm`,
 `state`는 수법 코드 또는 null, `attempt`는 해당 단계의 시도 번호(최대 4), `seqs`는 해당 단계의 대상 발화 번호다.
